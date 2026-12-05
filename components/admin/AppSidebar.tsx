@@ -54,6 +54,14 @@ const navItems: NavItem[] = [
     icon: <TableIcon />,
     path: "/admin/promo-codes",
   },
+  {
+    name: "Аналітика",
+    icon: <ListIcon />,
+    subItems: [
+      { name: "Відвідування", path: "/admin/analytics/visits", pro: false },
+      { name: "Оплати", path: "/admin/analytics/payments", pro: false },
+    ],
+  },
 ];
 
 // const othersItems: NavItem[] = [

@@ -5,6 +5,8 @@ import { BasketProvider } from "@/lib/BasketProvider";
 import { registerServiceWorker } from "@/lib/registerSW";
 import { ErrorBoundary } from "@/components/shared/ErrorBoundary";
 import { WebVitals } from "@/components/shared/WebVitals";
+import { Suspense } from "react";
+import PageViewTracker from "@/components/shared/PageViewTracker";
 import MainContent from "@/components/shared/MainContent";
 import SmoothScrollInit from "@/components/shared/SmoothScrollInit";
 import {
@@ -219,6 +221,9 @@ export default function SiteHtmlShell({
           }}
         />
         <WebVitals />
+        <Suspense fallback={null}>
+          <PageViewTracker />
+        </Suspense>
       </body>
     </html>
   );

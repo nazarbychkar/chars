@@ -2294,3 +2294,240 @@ export async function sqlIncrementPromoCodeUsage(code: string) {
     WHERE UPPER(code) = UPPER(${code});
   `;
 }
+
+// =====================
+// 📊 ANALYTICS
+// =====================
+
+let pageViewsSchemaEnsured = false;
+
+export async function ensurePageViewsSchema(): Promise<void> {
+  if (pageViewsSchemaEnsured) return;
+  await sql`
+    CREATE TABLE IF NOT EXISTS page_views (
+      id BIGSERIAL PRIMARY KEY,
+      path TEXT NOT NULL,
+      locale TEXT,
+      referrer TEXT,
+      user_agent TEXT,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+  `;
+  await sql`CREATE INDEX IF NOT EXISTS page_views_created_at_idx ON page_views (created_at DESC);`;
+  await sql`CREATE INDEX IF NOT EXISTS page_views_path_idx ON page_views (path);`;
+  pageViewsSchemaEnsured = true;
+}
+
+export async function sqlInsertPageView(input: {
+  path: string;
+  locale?: string | null;
+  referrer?: string | null;
+  user_agent?: string | null;
+}) {
+  await ensurePageViewsSchema();
+  await sql`
+    INSERT INTO page_views (path, locale, referrer, user_agent)
+    VALUES (
+      ${input.path},
+      ${input.locale || null},
+      ${input.referrer || null},
+      ${input.user_agent || null}
+    );
+  `;
+}
+
+export async function sqlGetPageViewsAnalytics(days = 30) {
+  await ensurePageViewsSchema();
+  const safeDays = Math.min(90, Math.max(1, Math.floor(days) || 30));
+
+  const [totals] = (await sql`
+    SELECT
+      COUNT(*)::int AS total,
+      COUNT(*) FILTER (
+        WHERE created_at >= NOW() - INTERVAL '1 day'
+      )::int AS today,
+      COUNT(*) FILTER (
+        WHERE created_at >= NOW() - INTERVAL '7 days'
+      )::int AS last_7_days,
+      COUNT(DISTINCT path)::int AS unique_paths
+    FROM page_views
+    WHERE created_at >= NOW() - (${safeDays} * INTERVAL '1 day');
+  `) as {
+    total: number;
+    today: number;
+    last_7_days: number;
+    unique_paths: number;
+  }[];
+
+  const topPages = (await sql`
+    SELECT path, COUNT(*)::int AS views
+    FROM page_views
+    WHERE created_at >= NOW() - (${safeDays} * INTERVAL '1 day')
+    GROUP BY path
+    ORDER BY views DESC
+    LIMIT 30;
+  `) as { path: string; views: number }[];
+
+  const daily = (await sql`
+    SELECT
+      TO_CHAR(DATE_TRUNC('day', created_at), 'YYYY-MM-DD') AS day,
+      COUNT(*)::int AS views
+    FROM page_views
+    WHERE created_at >= NOW() - (${safeDays} * INTERVAL '1 day')
+    GROUP BY DATE_TRUNC('day', created_at)
+    ORDER BY DATE_TRUNC('day', created_at) ASC;
+  `) as { day: string; views: number }[];
+
+  const byLocale = (await sql`
+    SELECT COALESCE(locale, '—') AS locale, COUNT(*)::int AS views
+    FROM page_views
+    WHERE created_at >= NOW() - (${safeDays} * INTERVAL '1 day')
+    GROUP BY COALESCE(locale, '—')
+    ORDER BY views DESC;
+  `) as { locale: string; views: number }[];
+
+  const recent = (await sql`
+    SELECT id, path, locale, referrer, created_at
+    FROM page_views
+    ORDER BY created_at DESC
+    LIMIT 40;
+  `) as {
+    id: number;
+    path: string;
+    locale: string | null;
+    referrer: string | null;
+    created_at: string | Date;
+  }[];
+
+  return {
+    days: safeDays,
+    totals: totals || {
+      total: 0,
+      today: 0,
+      last_7_days: 0,
+      unique_paths: 0,
+    },
+    topPages,
+    daily,
+    byLocale,
+    recent,
+  };
+}
+
+export async function sqlGetPaymentsAnalytics(days = 30) {
+  const safeDays = Math.min(90, Math.max(1, Math.floor(days) || 30));
+
+  const statusCounts = (await sql`
+    SELECT payment_status, COUNT(*)::int AS count
+    FROM orders
+    WHERE created_at >= NOW() - (${safeDays} * INTERVAL '1 day')
+    GROUP BY payment_status;
+  `) as { payment_status: string; count: number }[];
+
+  const revenueByCurrency = (await sql`
+    WITH order_totals AS (
+      SELECT
+        o.id,
+        COALESCE(o.currency, 'UAH') AS currency,
+        COALESCE(SUM(oi.price * oi.quantity), 0) AS items_total,
+        COALESCE(o.certificate_discount, 0) AS certificate_discount,
+        COALESCE(o.promo_discount, 0) AS promo_discount
+      FROM orders o
+      LEFT JOIN order_items oi ON oi.order_id = o.id
+      WHERE o.payment_status = 'paid'
+        AND o.created_at >= NOW() - (${safeDays} * INTERVAL '1 day')
+      GROUP BY o.id
+    )
+    SELECT
+      currency,
+      COUNT(*)::int AS paid_orders,
+      COALESCE(SUM(items_total), 0) AS items_total,
+      COALESCE(SUM(certificate_discount), 0) AS certificate_discount_sum,
+      COALESCE(SUM(promo_discount), 0) AS promo_discount_sum,
+      COALESCE(SUM(GREATEST(items_total - certificate_discount - promo_discount, 0)), 0) AS payable_total
+    FROM order_totals
+    GROUP BY currency
+    ORDER BY currency;
+  `) as {
+    currency: string;
+    paid_orders: number;
+    items_total: string | number;
+    certificate_discount_sum: string | number;
+    promo_discount_sum: string | number;
+    payable_total: string | number;
+  }[];
+
+  const recent = (await sql`
+    SELECT
+      o.id,
+      o.customer_name,
+      o.phone_number,
+      o.email,
+      o.payment_status,
+      o.payment_type,
+      o.currency,
+      o.locale,
+      o.invoice_id,
+      o.promo_code,
+      o.gift_certificate_code,
+      o.created_at,
+      COALESCE(SUM(oi.price * oi.quantity), 0) AS items_total,
+      COALESCE(o.certificate_discount, 0) AS certificate_discount,
+      COALESCE(o.promo_discount, 0) AS promo_discount
+    FROM orders o
+    LEFT JOIN order_items oi ON oi.order_id = o.id
+    WHERE o.created_at >= NOW() - (${safeDays} * INTERVAL '1 day')
+    GROUP BY o.id
+    ORDER BY o.created_at DESC
+    LIMIT 80;
+  `) as {
+    id: number;
+    customer_name: string;
+    phone_number: string;
+    email: string | null;
+    payment_status: string;
+    payment_type: string;
+    currency: string | null;
+    locale: string | null;
+    invoice_id: string;
+    promo_code: string | null;
+    gift_certificate_code: string | null;
+    created_at: string | Date;
+    items_total: string | number;
+    certificate_discount: string | number;
+    promo_discount: string | number;
+  }[];
+
+  const counts = { paid: 0, pending: 0, canceled: 0, other: 0 };
+  for (const row of statusCounts) {
+    if (row.payment_status === "paid") counts.paid = row.count;
+    else if (row.payment_status === "pending") counts.pending = row.count;
+    else if (row.payment_status === "canceled") counts.canceled = row.count;
+    else counts.other += row.count;
+  }
+
+  return {
+    days: safeDays,
+    counts,
+    revenueByCurrency: revenueByCurrency.map((row) => ({
+      currency: row.currency,
+      paid_orders: row.paid_orders,
+      items_total: Number(row.items_total) || 0,
+      certificate_discount_sum: Number(row.certificate_discount_sum) || 0,
+      promo_discount_sum: Number(row.promo_discount_sum) || 0,
+      payable_total: Number(row.payable_total) || 0,
+    })),
+    recent: recent.map((row) => {
+      const items = Number(row.items_total) || 0;
+      const cert = Number(row.certificate_discount) || 0;
+      const promo = Number(row.promo_discount) || 0;
+      return {
+        ...row,
+        items_total: items,
+        certificate_discount: cert,
+        promo_discount: promo,
+        payable_total: Math.max(0, items - cert - promo),
+      };
+    }),
+  };
+}
