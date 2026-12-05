@@ -230,6 +230,8 @@ type Messages = {
     outOfStockLabel: string;
     colorLabel: string;
     addToCartLabel: string;
+    wishlistAddLabel: string;
+    wishlistRemoveLabel: string;
     contactManagerLabel: string;
     imagePlaceholder: string;
     sizeGuideTitle: string;
@@ -641,6 +643,8 @@ export const messages: MessagesMap = {
       outOfStockLabel: "Немає в наявності",
       colorLabel: "Колір",
       addToCartLabel: "в кошик",
+      wishlistAddLabel: "Додати в обране",
+      wishlistRemoveLabel: "Прибрати з обраного",
       contactManagerLabel: "Написати менеджеру",
       imagePlaceholder: "Фото товару",
       sizeGuideTitle: "РОЗМІРНА СІТКА",
@@ -1081,6 +1085,8 @@ export const messages: MessagesMap = {
       outOfStockLabel: "Nicht vorrätig",
       colorLabel: "Farbe",
       addToCartLabel: "In den Warenkorb",
+      wishlistAddLabel: "Zur Wunschliste",
+      wishlistRemoveLabel: "Von Wunschliste entfernen",
       contactManagerLabel: "Manager anschreiben",
       imagePlaceholder: "Produktfoto",
       sizeGuideTitle: "GRÖSSENTABELLE",
@@ -1519,6 +1525,8 @@ export const messages: MessagesMap = {
       outOfStockLabel: "Out of stock",
       colorLabel: "Color",
       addToCartLabel: "Add to cart",
+      wishlistAddLabel: "Add to wishlist",
+      wishlistRemoveLabel: "Remove from wishlist",
       contactManagerLabel: "Message manager",
       imagePlaceholder: "Product photo",
       sizeGuideTitle: "SIZE GUIDE",

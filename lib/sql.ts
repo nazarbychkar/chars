@@ -2336,6 +2336,71 @@ export async function sqlInsertPageView(input: {
   `;
 }
 
+let analyticsEventsSchemaEnsured = false;
+
+export async function ensureAnalyticsEventsSchema(): Promise<void> {
+  if (analyticsEventsSchemaEnsured) return;
+  await sql`
+    CREATE TABLE IF NOT EXISTS analytics_events (
+      id BIGSERIAL PRIMARY KEY,
+      event_type TEXT NOT NULL,
+      product_id INTEGER,
+      product_name TEXT,
+      quantity INTEGER,
+      value NUMERIC(12, 2),
+      currency TEXT,
+      path TEXT,
+      locale TEXT,
+      session_id TEXT,
+      referrer TEXT,
+      user_agent TEXT,
+      meta JSONB,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+  `;
+  await sql`CREATE INDEX IF NOT EXISTS analytics_events_created_at_idx ON analytics_events (created_at DESC);`;
+  await sql`CREATE INDEX IF NOT EXISTS analytics_events_type_created_idx ON analytics_events (event_type, created_at DESC);`;
+  await sql`CREATE INDEX IF NOT EXISTS analytics_events_product_idx ON analytics_events (product_id, created_at DESC);`;
+  analyticsEventsSchemaEnsured = true;
+}
+
+export async function sqlInsertAnalyticsEvent(input: {
+  event_type: string;
+  product_id?: number | null;
+  product_name?: string | null;
+  quantity?: number | null;
+  value?: number | null;
+  currency?: string | null;
+  path?: string | null;
+  locale?: string | null;
+  session_id?: string | null;
+  referrer?: string | null;
+  user_agent?: string | null;
+  meta?: Record<string, unknown> | null;
+}) {
+  await ensureAnalyticsEventsSchema();
+  await sql`
+    INSERT INTO analytics_events (
+      event_type, product_id, product_name, quantity, value, currency,
+      path, locale, session_id, referrer, user_agent, meta
+    )
+    VALUES (
+      ${input.event_type},
+      ${input.product_id ?? null},
+      ${input.product_name || null},
+      ${input.quantity ?? null},
+      ${input.value ?? null},
+      ${input.currency || null},
+      ${input.path || null},
+      ${input.locale || null},
+      ${input.session_id || null},
+      ${input.referrer || null},
+      ${input.user_agent || null},
+      ${input.meta ? JSON.stringify(input.meta) : null}::jsonb
+    );
+  `;
+}
+
 export async function sqlGetPageViewsAnalytics(days = 30) {
   await ensurePageViewsSchema();
   const safeDays = Math.min(90, Math.max(1, Math.floor(days) || 30));
@@ -2347,16 +2412,37 @@ export async function sqlGetPageViewsAnalytics(days = 30) {
         WHERE created_at >= NOW() - INTERVAL '1 day'
       )::int AS today,
       COUNT(*) FILTER (
+        WHERE created_at >= NOW() - INTERVAL '2 days'
+          AND created_at < NOW() - INTERVAL '1 day'
+      )::int AS yesterday,
+      COUNT(*) FILTER (
         WHERE created_at >= NOW() - INTERVAL '7 days'
       )::int AS last_7_days,
-      COUNT(DISTINCT path)::int AS unique_paths
+      COUNT(DISTINCT path)::int AS unique_paths,
+      COUNT(*) FILTER (
+        WHERE path ~* '/product/'
+      )::int AS product_views,
+      COUNT(*) FILTER (
+        WHERE path ~* '/catalog'
+      )::int AS catalog_views,
+      COUNT(*) FILTER (
+        WHERE path ~* '/final|/certificate'
+      )::int AS checkout_views,
+      COUNT(*) FILTER (
+        WHERE referrer IS NOT NULL AND referrer <> ''
+      )::int AS with_referrer
     FROM page_views
     WHERE created_at >= NOW() - (${safeDays} * INTERVAL '1 day');
   `) as {
     total: number;
     today: number;
+    yesterday: number;
     last_7_days: number;
     unique_paths: number;
+    product_views: number;
+    catalog_views: number;
+    checkout_views: number;
+    with_referrer: number;
   }[];
 
   const topPages = (await sql`
@@ -2365,7 +2451,7 @@ export async function sqlGetPageViewsAnalytics(days = 30) {
     WHERE created_at >= NOW() - (${safeDays} * INTERVAL '1 day')
     GROUP BY path
     ORDER BY views DESC
-    LIMIT 30;
+    LIMIT 40;
   `) as { path: string; views: number }[];
 
   const daily = (await sql`
@@ -2378,6 +2464,16 @@ export async function sqlGetPageViewsAnalytics(days = 30) {
     ORDER BY DATE_TRUNC('day', created_at) ASC;
   `) as { day: string; views: number }[];
 
+  const hourly = (await sql`
+    SELECT
+      EXTRACT(HOUR FROM created_at)::int AS hour,
+      COUNT(*)::int AS views
+    FROM page_views
+    WHERE created_at >= NOW() - (${safeDays} * INTERVAL '1 day')
+    GROUP BY EXTRACT(HOUR FROM created_at)
+    ORDER BY hour ASC;
+  `) as { hour: number; views: number }[];
+
   const byLocale = (await sql`
     SELECT COALESCE(locale, '—') AS locale, COUNT(*)::int AS views
     FROM page_views
@@ -2386,30 +2482,402 @@ export async function sqlGetPageViewsAnalytics(days = 30) {
     ORDER BY views DESC;
   `) as { locale: string; views: number }[];
 
+  const topReferrers = (await sql`
+    SELECT
+      CASE
+        WHEN referrer IS NULL OR referrer = '' THEN '(прямі / без referrer)'
+        ELSE regexp_replace(referrer, '^https?://([^/]+).*$', '\\1')
+      END AS source,
+      COUNT(*)::int AS views
+    FROM page_views
+    WHERE created_at >= NOW() - (${safeDays} * INTERVAL '1 day')
+    GROUP BY 1
+    ORDER BY views DESC
+    LIMIT 20;
+  `) as { source: string; views: number }[];
+
+  const devices = (await sql`
+    SELECT
+      CASE
+        WHEN user_agent ~* 'mobile|android|iphone|ipod|webos|blackberry|iemobile|opera mini'
+          THEN 'mobile'
+        WHEN user_agent ~* 'ipad|tablet'
+          THEN 'tablet'
+        WHEN user_agent IS NULL OR user_agent = ''
+          THEN 'unknown'
+        ELSE 'desktop'
+      END AS device,
+      COUNT(*)::int AS views
+    FROM page_views
+    WHERE created_at >= NOW() - (${safeDays} * INTERVAL '1 day')
+    GROUP BY 1
+    ORDER BY views DESC;
+  `) as { device: string; views: number }[];
+
   const recent = (await sql`
-    SELECT id, path, locale, referrer, created_at
+    SELECT id, path, locale, referrer, user_agent, created_at
     FROM page_views
     ORDER BY created_at DESC
-    LIMIT 40;
+    LIMIT 80;
   `) as {
     id: number;
     path: string;
     locale: string | null;
     referrer: string | null;
+    user_agent: string | null;
     created_at: string | Date;
   }[];
 
+  const [prevTotals] = (await sql`
+    SELECT COUNT(*)::int AS total
+    FROM page_views
+    WHERE created_at >= NOW() - (${safeDays * 2} * INTERVAL '1 day')
+      AND created_at < NOW() - (${safeDays} * INTERVAL '1 day');
+  `) as { total: number }[];
+
+  await ensureAnalyticsEventsSchema();
+
+  const eventCounts = (await sql`
+    SELECT event_type, COUNT(*)::int AS count
+    FROM analytics_events
+    WHERE created_at >= NOW() - (${safeDays} * INTERVAL '1 day')
+    GROUP BY event_type;
+  `) as { event_type: string; count: number }[];
+
+  const prevEventCounts = (await sql`
+    SELECT event_type, COUNT(*)::int AS count
+    FROM analytics_events
+    WHERE created_at >= NOW() - (${safeDays * 2} * INTERVAL '1 day')
+      AND created_at < NOW() - (${safeDays} * INTERVAL '1 day')
+    GROUP BY event_type;
+  `) as { event_type: string; count: number }[];
+
+  const eventsDaily = (await sql`
+    SELECT
+      TO_CHAR(DATE_TRUNC('day', created_at), 'YYYY-MM-DD') AS day,
+      COUNT(*) FILTER (WHERE event_type = 'product_view')::int AS product_views,
+      COUNT(*) FILTER (WHERE event_type = 'add_to_cart')::int AS add_to_cart,
+      COUNT(*) FILTER (WHERE event_type = 'wishlist_add')::int AS wishlist_add,
+      COUNT(*) FILTER (WHERE event_type = 'initiate_checkout')::int AS initiate_checkout
+    FROM analytics_events
+    WHERE created_at >= NOW() - (${safeDays} * INTERVAL '1 day')
+    GROUP BY DATE_TRUNC('day', created_at)
+    ORDER BY DATE_TRUNC('day', created_at) ASC;
+  `) as {
+    day: string;
+    product_views: number;
+    add_to_cart: number;
+    wishlist_add: number;
+    initiate_checkout: number;
+  }[];
+
+  const popularFromEvents = (await sql`
+    SELECT
+      e.product_id,
+      COALESCE(MAX(p.name), MAX(e.product_name), 'Товар #' || e.product_id) AS product_name,
+      COUNT(*) FILTER (WHERE e.event_type = 'product_view')::int AS views,
+      COUNT(*) FILTER (WHERE e.event_type = 'add_to_cart')::int AS add_to_cart,
+      COUNT(*) FILTER (WHERE e.event_type = 'wishlist_add')::int AS wishlist_add,
+      COUNT(*) FILTER (WHERE e.event_type = 'remove_from_cart')::int AS remove_from_cart
+    FROM analytics_events e
+    LEFT JOIN products p ON p.id = e.product_id
+    WHERE e.created_at >= NOW() - (${safeDays} * INTERVAL '1 day')
+      AND e.product_id IS NOT NULL
+      AND e.event_type IN ('product_view', 'add_to_cart', 'wishlist_add', 'remove_from_cart')
+    GROUP BY e.product_id
+    ORDER BY
+      (
+        COUNT(*) FILTER (WHERE e.event_type = 'product_view')
+        + COUNT(*) FILTER (WHERE e.event_type = 'add_to_cart') * 3
+        + COUNT(*) FILTER (WHERE e.event_type = 'wishlist_add') * 2
+      ) DESC
+    LIMIT 30;
+  `) as {
+    product_id: number;
+    product_name: string;
+    views: number;
+    add_to_cart: number;
+    wishlist_add: number;
+    remove_from_cart: number;
+  }[];
+
+  const popularFromPageViews = (await sql`
+    WITH product_hits AS (
+      SELECT
+        NULLIF(substring(path from '([0-9]+)(?:\\?.*)?$'), '')::int AS product_id,
+        COUNT(*)::int AS views
+      FROM page_views
+      WHERE created_at >= NOW() - (${safeDays} * INTERVAL '1 day')
+        AND path ~* '/product/'
+        AND path ~ '[0-9]+(?:\\?.*)?$'
+      GROUP BY 1
+    )
+    SELECT
+      ph.product_id,
+      COALESCE(p.name, 'Товар #' || ph.product_id) AS product_name,
+      ph.views
+    FROM product_hits ph
+    LEFT JOIN products p ON p.id = ph.product_id
+    WHERE ph.product_id IS NOT NULL
+    ORDER BY ph.views DESC
+    LIMIT 30;
+  `) as {
+    product_id: number;
+    product_name: string;
+    views: number;
+  }[];
+
+  const soldByProduct = (await sql`
+    SELECT
+      oi.product_id,
+      SUM(oi.quantity)::int AS quantity_sold
+    FROM order_items oi
+    JOIN orders o ON o.id = oi.order_id
+    WHERE o.payment_status = 'paid'
+      AND o.created_at >= NOW() - (${safeDays} * INTERVAL '1 day')
+    GROUP BY oi.product_id;
+  `) as { product_id: number; quantity_sold: number }[];
+
+  const recentProductViews = (await sql`
+    SELECT
+      e.id,
+      e.product_id,
+      COALESCE(p.name, e.product_name, 'Товар #' || e.product_id) AS product_name,
+      e.locale,
+      e.path,
+      e.created_at
+    FROM analytics_events e
+    LEFT JOIN products p ON p.id = e.product_id
+    WHERE e.event_type = 'product_view'
+      AND e.product_id IS NOT NULL
+    ORDER BY e.created_at DESC
+    LIMIT 40;
+  `) as {
+    id: number;
+    product_id: number;
+    product_name: string;
+    locale: string | null;
+    path: string | null;
+    created_at: string | Date;
+  }[];
+
+  const recentCartEvents = (await sql`
+    SELECT
+      e.id,
+      e.event_type,
+      e.product_id,
+      COALESCE(p.name, e.product_name, 'Товар #' || e.product_id) AS product_name,
+      e.quantity,
+      e.value,
+      e.currency,
+      e.locale,
+      e.created_at
+    FROM analytics_events e
+    LEFT JOIN products p ON p.id = e.product_id
+    WHERE e.event_type IN ('add_to_cart', 'remove_from_cart', 'wishlist_add', 'wishlist_remove', 'initiate_checkout')
+    ORDER BY e.created_at DESC
+    LIMIT 50;
+  `) as {
+    id: number;
+    event_type: string;
+    product_id: number | null;
+    product_name: string;
+    quantity: number | null;
+    value: string | number | null;
+    currency: string | null;
+    locale: string | null;
+    created_at: string | Date;
+  }[];
+
+  const countMap = (rows: { event_type: string; count: number }[]) => {
+    const map: Record<string, number> = {};
+    for (const row of rows) map[row.event_type] = row.count;
+    return map;
+  };
+
+  const events = countMap(eventCounts);
+  const prevEvents = countMap(prevEventCounts);
+  const soldMap = new Map(
+    soldByProduct.map((r) => [r.product_id, r.quantity_sold])
+  );
+
+  const popularityMap = new Map<
+    number,
+    {
+      product_id: number;
+      product_name: string;
+      views: number;
+      add_to_cart: number;
+      wishlist_add: number;
+      remove_from_cart: number;
+      quantity_sold: number;
+      score: number;
+    }
+  >();
+
+  for (const row of popularFromPageViews) {
+    popularityMap.set(row.product_id, {
+      product_id: row.product_id,
+      product_name: row.product_name,
+      views: row.views,
+      add_to_cart: 0,
+      wishlist_add: 0,
+      remove_from_cart: 0,
+      quantity_sold: soldMap.get(row.product_id) || 0,
+      score: 0,
+    });
+  }
+  for (const row of popularFromEvents) {
+    const existing = popularityMap.get(row.product_id);
+    if (existing) {
+      existing.views = Math.max(existing.views, row.views);
+      existing.add_to_cart = row.add_to_cart;
+      existing.wishlist_add = row.wishlist_add;
+      existing.remove_from_cart = row.remove_from_cart;
+      if (row.product_name) existing.product_name = row.product_name;
+    } else {
+      popularityMap.set(row.product_id, {
+        product_id: row.product_id,
+        product_name: row.product_name,
+        views: row.views,
+        add_to_cart: row.add_to_cart,
+        wishlist_add: row.wishlist_add,
+        remove_from_cart: row.remove_from_cart,
+        quantity_sold: soldMap.get(row.product_id) || 0,
+        score: 0,
+      });
+    }
+  }
+  for (const [productId, qty] of soldMap) {
+    if (!popularityMap.has(productId)) {
+      popularityMap.set(productId, {
+        product_id: productId,
+        product_name: `Товар #${productId}`,
+        views: 0,
+        add_to_cart: 0,
+        wishlist_add: 0,
+        remove_from_cart: 0,
+        quantity_sold: qty,
+        score: 0,
+      });
+    }
+  }
+
+  const popularProducts = Array.from(popularityMap.values())
+    .map((row) => ({
+      ...row,
+      score:
+        row.views +
+        row.add_to_cart * 3 +
+        row.wishlist_add * 2 +
+        row.quantity_sold * 5,
+    }))
+    .sort((a, b) => b.score - a.score)
+    .slice(0, 25);
+
+  const t = totals || {
+    total: 0,
+    today: 0,
+    yesterday: 0,
+    last_7_days: 0,
+    unique_paths: 0,
+    product_views: 0,
+    catalog_views: 0,
+    checkout_views: 0,
+    with_referrer: 0,
+  };
+
+  const prevTotal = Number(prevTotals?.total) || 0;
+  const currentTotal = Number(t.total) || 0;
+  const pctChange = (curr: number, prev: number) =>
+    prev > 0 ? Math.round(((curr - prev) / prev) * 1000) / 10 : null;
+
+  const engagement = {
+    product_view: events.product_view || 0,
+    add_to_cart: events.add_to_cart || 0,
+    remove_from_cart: events.remove_from_cart || 0,
+    wishlist_add: events.wishlist_add || 0,
+    wishlist_remove: events.wishlist_remove || 0,
+    initiate_checkout: events.initiate_checkout || 0,
+  };
+
+  const prevEngagement = {
+    product_view: prevEvents.product_view || 0,
+    add_to_cart: prevEvents.add_to_cart || 0,
+    remove_from_cart: prevEvents.remove_from_cart || 0,
+    wishlist_add: prevEvents.wishlist_add || 0,
+    wishlist_remove: prevEvents.wishlist_remove || 0,
+    initiate_checkout: prevEvents.initiate_checkout || 0,
+  };
+
   return {
     days: safeDays,
-    totals: totals || {
-      total: 0,
-      today: 0,
-      last_7_days: 0,
-      unique_paths: 0,
+    totals: {
+      ...t,
+      avg_per_day:
+        safeDays > 0 ? Math.round((currentTotal / safeDays) * 10) / 10 : 0,
+      today_vs_yesterday:
+        Number(t.yesterday) > 0
+          ? Math.round(
+              ((Number(t.today) - Number(t.yesterday)) / Number(t.yesterday)) *
+                1000
+            ) / 10
+          : null,
     },
+    comparison: {
+      previous_days: safeDays,
+      views: {
+        current: currentTotal,
+        previous: prevTotal,
+        change_pct: pctChange(currentTotal, prevTotal),
+      },
+      product_view: {
+        current: engagement.product_view,
+        previous: prevEngagement.product_view,
+        change_pct: pctChange(
+          engagement.product_view,
+          prevEngagement.product_view
+        ),
+      },
+      add_to_cart: {
+        current: engagement.add_to_cart,
+        previous: prevEngagement.add_to_cart,
+        change_pct: pctChange(
+          engagement.add_to_cart,
+          prevEngagement.add_to_cart
+        ),
+      },
+      wishlist_add: {
+        current: engagement.wishlist_add,
+        previous: prevEngagement.wishlist_add,
+        change_pct: pctChange(
+          engagement.wishlist_add,
+          prevEngagement.wishlist_add
+        ),
+      },
+      initiate_checkout: {
+        current: engagement.initiate_checkout,
+        previous: prevEngagement.initiate_checkout,
+        change_pct: pctChange(
+          engagement.initiate_checkout,
+          prevEngagement.initiate_checkout
+        ),
+      },
+    },
+    engagement,
+    eventsDaily,
+    popularProducts,
+    recentProductViews,
+    recentCartEvents: recentCartEvents.map((row) => ({
+      ...row,
+      value: row.value == null ? null : Number(row.value) || 0,
+    })),
     topPages,
     daily,
+    hourly,
     byLocale,
+    topReferrers,
+    devices,
     recent,
   };
 }
@@ -2421,6 +2889,14 @@ export async function sqlGetPaymentsAnalytics(days = 30) {
     SELECT payment_status, COUNT(*)::int AS count
     FROM orders
     WHERE created_at >= NOW() - (${safeDays} * INTERVAL '1 day')
+    GROUP BY payment_status;
+  `) as { payment_status: string; count: number }[];
+
+  const prevStatusCounts = (await sql`
+    SELECT payment_status, COUNT(*)::int AS count
+    FROM orders
+    WHERE created_at >= NOW() - (${safeDays * 2} * INTERVAL '1 day')
+      AND created_at < NOW() - (${safeDays} * INTERVAL '1 day')
     GROUP BY payment_status;
   `) as { payment_status: string; count: number }[];
 
@@ -2457,6 +2933,158 @@ export async function sqlGetPaymentsAnalytics(days = 30) {
     payable_total: string | number;
   }[];
 
+  const prevRevenueByCurrency = (await sql`
+    WITH order_totals AS (
+      SELECT
+        o.id,
+        COALESCE(o.currency, 'UAH') AS currency,
+        COALESCE(SUM(oi.price * oi.quantity), 0) AS items_total,
+        COALESCE(o.certificate_discount, 0) AS certificate_discount,
+        COALESCE(o.promo_discount, 0) AS promo_discount
+      FROM orders o
+      LEFT JOIN order_items oi ON oi.order_id = o.id
+      WHERE o.payment_status = 'paid'
+        AND o.created_at >= NOW() - (${safeDays * 2} * INTERVAL '1 day')
+        AND o.created_at < NOW() - (${safeDays} * INTERVAL '1 day')
+      GROUP BY o.id
+    )
+    SELECT
+      currency,
+      COUNT(*)::int AS paid_orders,
+      COALESCE(SUM(GREATEST(items_total - certificate_discount - promo_discount, 0)), 0) AS payable_total
+    FROM order_totals
+    GROUP BY currency
+    ORDER BY currency;
+  `) as {
+    currency: string;
+    paid_orders: number;
+    payable_total: string | number;
+  }[];
+
+  const daily = (await sql`
+    WITH order_totals AS (
+      SELECT
+        o.id,
+        o.payment_status,
+        DATE_TRUNC('day', o.created_at) AS day,
+        COALESCE(SUM(oi.price * oi.quantity), 0) AS items_total,
+        COALESCE(o.certificate_discount, 0) AS certificate_discount,
+        COALESCE(o.promo_discount, 0) AS promo_discount
+      FROM orders o
+      LEFT JOIN order_items oi ON oi.order_id = o.id
+      WHERE o.created_at >= NOW() - (${safeDays} * INTERVAL '1 day')
+      GROUP BY o.id
+    )
+    SELECT
+      TO_CHAR(day, 'YYYY-MM-DD') AS day,
+      COUNT(*) FILTER (WHERE payment_status = 'paid')::int AS paid,
+      COUNT(*) FILTER (WHERE payment_status = 'pending')::int AS pending,
+      COUNT(*) FILTER (WHERE payment_status = 'canceled')::int AS canceled,
+      COALESCE(
+        SUM(
+          CASE
+            WHEN payment_status = 'paid'
+              THEN GREATEST(items_total - certificate_discount - promo_discount, 0)
+            ELSE 0
+          END
+        ),
+        0
+      ) AS paid_revenue
+    FROM order_totals
+    GROUP BY day
+    ORDER BY day ASC;
+  `) as {
+    day: string;
+    paid: number;
+    pending: number;
+    canceled: number;
+    paid_revenue: string | number;
+  }[];
+
+  const byPaymentType = (await sql`
+    SELECT
+      COALESCE(payment_type, '—') AS payment_type,
+      payment_status,
+      COUNT(*)::int AS count
+    FROM orders
+    WHERE created_at >= NOW() - (${safeDays} * INTERVAL '1 day')
+    GROUP BY COALESCE(payment_type, '—'), payment_status
+    ORDER BY count DESC;
+  `) as {
+    payment_type: string;
+    payment_status: string;
+    count: number;
+  }[];
+
+  const byDelivery = (await sql`
+    SELECT
+      COALESCE(delivery_method, '—') AS delivery_method,
+      COUNT(*)::int AS count
+    FROM orders
+    WHERE payment_status = 'paid'
+      AND created_at >= NOW() - (${safeDays} * INTERVAL '1 day')
+    GROUP BY COALESCE(delivery_method, '—')
+    ORDER BY count DESC;
+  `) as { delivery_method: string; count: number }[];
+
+  const topCustomers = (await sql`
+    WITH order_totals AS (
+      SELECT
+        o.id,
+        o.customer_name,
+        o.phone_number,
+        o.email,
+        COALESCE(SUM(oi.price * oi.quantity), 0) AS items_total,
+        COALESCE(o.certificate_discount, 0) AS certificate_discount,
+        COALESCE(o.promo_discount, 0) AS promo_discount,
+        COALESCE(o.currency, 'UAH') AS currency
+      FROM orders o
+      LEFT JOIN order_items oi ON oi.order_id = o.id
+      WHERE o.payment_status = 'paid'
+        AND o.created_at >= NOW() - (${safeDays} * INTERVAL '1 day')
+      GROUP BY o.id
+    )
+    SELECT
+      customer_name,
+      phone_number,
+      email,
+      currency,
+      COUNT(*)::int AS orders_count,
+      COALESCE(SUM(GREATEST(items_total - certificate_discount - promo_discount, 0)), 0) AS total_spent
+    FROM order_totals
+    GROUP BY customer_name, phone_number, email, currency
+    ORDER BY total_spent DESC
+    LIMIT 20;
+  `) as {
+    customer_name: string;
+    phone_number: string;
+    email: string | null;
+    currency: string;
+    orders_count: number;
+    total_spent: string | number;
+  }[];
+
+  const topProducts = (await sql`
+    SELECT
+      COALESCE(p.name, 'Товар #' || oi.product_id) AS product_name,
+      oi.product_id,
+      SUM(oi.quantity)::int AS quantity_sold,
+      COALESCE(SUM(oi.price * oi.quantity), 0) AS revenue
+    FROM order_items oi
+    JOIN orders o ON o.id = oi.order_id
+    LEFT JOIN products p ON p.id = oi.product_id
+    WHERE o.payment_status = 'paid'
+      AND o.created_at >= NOW() - (${safeDays} * INTERVAL '1 day')
+    GROUP BY oi.product_id, COALESCE(p.name, 'Товар #' || oi.product_id)
+    ORDER BY quantity_sold DESC
+    LIMIT 20;
+  `) as {
+    product_name: string;
+    product_id: number;
+    quantity_sold: number;
+    revenue: string | number;
+  }[];
+
   const recent = (await sql`
     SELECT
       o.id,
@@ -2470,8 +3098,13 @@ export async function sqlGetPaymentsAnalytics(days = 30) {
       o.invoice_id,
       o.promo_code,
       o.gift_certificate_code,
+      o.delivery_method,
+      o.city,
+      o.post_office,
+      o.comment,
       o.created_at,
       COALESCE(SUM(oi.price * oi.quantity), 0) AS items_total,
+      COALESCE(SUM(oi.quantity), 0)::int AS items_count,
       COALESCE(o.certificate_discount, 0) AS certificate_discount,
       COALESCE(o.promo_discount, 0) AS promo_discount
     FROM orders o
@@ -2479,7 +3112,7 @@ export async function sqlGetPaymentsAnalytics(days = 30) {
     WHERE o.created_at >= NOW() - (${safeDays} * INTERVAL '1 day')
     GROUP BY o.id
     ORDER BY o.created_at DESC
-    LIMIT 80;
+    LIMIT 150;
   `) as {
     id: number;
     customer_name: string;
@@ -2492,8 +3125,13 @@ export async function sqlGetPaymentsAnalytics(days = 30) {
     invoice_id: string;
     promo_code: string | null;
     gift_certificate_code: string | null;
+    delivery_method: string | null;
+    city: string | null;
+    post_office: string | null;
+    comment: string | null;
     created_at: string | Date;
     items_total: string | number;
+    items_count: number;
     certificate_discount: string | number;
     promo_discount: string | number;
   }[];
@@ -2506,16 +3144,114 @@ export async function sqlGetPaymentsAnalytics(days = 30) {
     else counts.other += row.count;
   }
 
+  const prevCounts = { paid: 0, pending: 0, canceled: 0, other: 0 };
+  for (const row of prevStatusCounts) {
+    if (row.payment_status === "paid") prevCounts.paid = row.count;
+    else if (row.payment_status === "pending") prevCounts.pending = row.count;
+    else if (row.payment_status === "canceled") prevCounts.canceled = row.count;
+    else prevCounts.other += row.count;
+  }
+
+  const totalAttempts =
+    counts.paid + counts.pending + counts.canceled + counts.other;
+  const prevAttempts =
+    prevCounts.paid +
+    prevCounts.pending +
+    prevCounts.canceled +
+    prevCounts.other;
+  const mappedRevenue = revenueByCurrency.map((row) => ({
+    currency: row.currency,
+    paid_orders: row.paid_orders,
+    items_total: Number(row.items_total) || 0,
+    certificate_discount_sum: Number(row.certificate_discount_sum) || 0,
+    promo_discount_sum: Number(row.promo_discount_sum) || 0,
+    payable_total: Number(row.payable_total) || 0,
+    aov:
+      row.paid_orders > 0
+        ? Math.round((Number(row.payable_total) / row.paid_orders) * 100) / 100
+        : 0,
+  }));
+
+  const pctChange = (curr: number, prev: number) =>
+    prev > 0 ? Math.round(((curr - prev) / prev) * 1000) / 10 : null;
+
+  const primaryRevenue = mappedRevenue[0]?.payable_total || 0;
+  const prevPrimary =
+    Number(
+      prevRevenueByCurrency.find(
+        (r) => r.currency === (mappedRevenue[0]?.currency || r.currency)
+      )?.payable_total
+    ) ||
+    Number(prevRevenueByCurrency[0]?.payable_total) ||
+    0;
+
   return {
     days: safeDays,
     counts,
-    revenueByCurrency: revenueByCurrency.map((row) => ({
-      currency: row.currency,
-      paid_orders: row.paid_orders,
-      items_total: Number(row.items_total) || 0,
-      certificate_discount_sum: Number(row.certificate_discount_sum) || 0,
-      promo_discount_sum: Number(row.promo_discount_sum) || 0,
-      payable_total: Number(row.payable_total) || 0,
+    conversion_rate:
+      totalAttempts > 0
+        ? Math.round((counts.paid / totalAttempts) * 1000) / 10
+        : 0,
+    comparison: {
+      previous_days: safeDays,
+      paid: {
+        current: counts.paid,
+        previous: prevCounts.paid,
+        change_pct: pctChange(counts.paid, prevCounts.paid),
+      },
+      pending: {
+        current: counts.pending,
+        previous: prevCounts.pending,
+        change_pct: pctChange(counts.pending, prevCounts.pending),
+      },
+      canceled: {
+        current: counts.canceled,
+        previous: prevCounts.canceled,
+        change_pct: pctChange(counts.canceled, prevCounts.canceled),
+      },
+      attempts: {
+        current: totalAttempts,
+        previous: prevAttempts,
+        change_pct: pctChange(totalAttempts, prevAttempts),
+      },
+      revenue: {
+        current: primaryRevenue,
+        previous: prevPrimary,
+        change_pct: pctChange(primaryRevenue, prevPrimary),
+        currency: mappedRevenue[0]?.currency || "UAH",
+      },
+      conversion_rate: {
+        current:
+          totalAttempts > 0
+            ? Math.round((counts.paid / totalAttempts) * 1000) / 10
+            : 0,
+        previous:
+          prevAttempts > 0
+            ? Math.round((prevCounts.paid / prevAttempts) * 1000) / 10
+            : 0,
+        change_pct: pctChange(
+          totalAttempts > 0 ? (counts.paid / totalAttempts) * 100 : 0,
+          prevAttempts > 0 ? (prevCounts.paid / prevAttempts) * 100 : 0
+        ),
+      },
+    },
+    revenueByCurrency: mappedRevenue,
+    daily: daily.map((row) => ({
+      day: row.day,
+      paid: row.paid,
+      pending: row.pending,
+      canceled: row.canceled,
+      paid_revenue: Number(row.paid_revenue) || 0,
+    })),
+    byPaymentType,
+    byDelivery,
+    topCustomers: topCustomers.map((row) => ({
+      ...row,
+      total_spent: Number(row.total_spent) || 0,
+    })),
+    topProducts: topProducts.map((row) => ({
+      ...row,
+      revenue: Number(row.revenue) || 0,
     })),
     recent: recent.map((row) => {
       const items = Number(row.items_total) || 0;
@@ -2529,5 +3265,273 @@ export async function sqlGetPaymentsAnalytics(days = 30) {
         payable_total: Math.max(0, items - cert - promo),
       };
     }),
+  };
+}
+
+export type AnalyticsEventsJournalFilters = {
+  days?: number;
+  eventType?: string | null;
+  q?: string | null;
+  locale?: string | null;
+  productId?: number | null;
+  includePageViews?: boolean;
+  limit?: number;
+  offset?: number;
+};
+
+export async function sqlGetAnalyticsEventsJournal(
+  filters: AnalyticsEventsJournalFilters = {}
+) {
+  await ensureAnalyticsEventsSchema();
+  await ensurePageViewsSchema();
+
+  const safeDays = Math.min(90, Math.max(1, Math.floor(filters.days || 30)));
+  const limit = Math.min(200, Math.max(1, Math.floor(filters.limit || 50)));
+  const offset = Math.max(0, Math.floor(filters.offset || 0));
+  const eventType =
+    filters.eventType && filters.eventType !== "all"
+      ? filters.eventType
+      : null;
+  const q = filters.q?.trim() ? `%${filters.q.trim().slice(0, 120)}%` : null;
+  const locale =
+    filters.locale && filters.locale !== "all" ? filters.locale : null;
+  const productId =
+    filters.productId != null && Number.isFinite(filters.productId)
+      ? Math.floor(filters.productId)
+      : null;
+  const includePageViews = Boolean(filters.includePageViews);
+
+  const onlyPageViews = eventType === "page_view";
+  const onlyAppEvents = eventType != null && eventType !== "page_view";
+
+  const summary = (await sql`
+    SELECT
+      event_type,
+      COUNT(*)::int AS count
+    FROM analytics_events
+    WHERE created_at >= NOW() - (${safeDays} * INTERVAL '1 day')
+    GROUP BY event_type
+    ORDER BY count DESC;
+  `) as { event_type: string; count: number }[];
+
+  const [pageViewCount] = (await sql`
+    SELECT COUNT(*)::int AS count
+    FROM page_views
+    WHERE created_at >= NOW() - (${safeDays} * INTERVAL '1 day');
+  `) as { count: number }[];
+
+  // App events branch
+  let events: {
+    id: number;
+    source: string;
+    event_type: string;
+    product_id: number | null;
+    product_name: string | null;
+    quantity: number | null;
+    value: string | number | null;
+    currency: string | null;
+    path: string | null;
+    locale: string | null;
+    session_id: string | null;
+    referrer: string | null;
+    user_agent: string | null;
+    meta: unknown;
+    created_at: string | Date;
+  }[] = [];
+
+  let total = 0;
+
+  if (!onlyPageViews) {
+    const params: unknown[] = [safeDays];
+    let where = `e.created_at >= NOW() - ($1 * INTERVAL '1 day')`;
+    if (onlyAppEvents && eventType) {
+      params.push(eventType);
+      where += ` AND e.event_type = $${params.length}`;
+    }
+    if (locale) {
+      params.push(locale);
+      where += ` AND COALESCE(e.locale, '—') = $${params.length}`;
+    }
+    if (productId != null) {
+      params.push(productId);
+      where += ` AND e.product_id = $${params.length}`;
+    }
+    if (q) {
+      params.push(q);
+      const i = params.length;
+      where += ` AND (
+        COALESCE(e.product_name, '') ILIKE $${i}
+        OR COALESCE(p.name, '') ILIKE $${i}
+        OR COALESCE(e.path, '') ILIKE $${i}
+        OR COALESCE(e.session_id, '') ILIKE $${i}
+        OR COALESCE(e.referrer, '') ILIKE $${i}
+        OR CAST(e.product_id AS TEXT) ILIKE $${i}
+      )`;
+    }
+
+    const countParams = [...params];
+    const [countRow] = (
+      await pool.query(
+        `SELECT COUNT(*)::int AS count
+         FROM analytics_events e
+         LEFT JOIN products p ON p.id = e.product_id
+         WHERE ${where}`,
+        countParams
+      )
+    ).rows as { count: number }[];
+
+    params.push(limit, offset);
+    const rows = (
+      await pool.query(
+        `SELECT
+           e.id,
+           'event' AS source,
+           e.event_type,
+           e.product_id,
+           COALESCE(p.name, e.product_name) AS product_name,
+           e.quantity,
+           e.value,
+           e.currency,
+           e.path,
+           e.locale,
+           e.session_id,
+           e.referrer,
+           e.user_agent,
+           e.meta,
+           e.created_at
+         FROM analytics_events e
+         LEFT JOIN products p ON p.id = e.product_id
+         WHERE ${where}
+         ORDER BY e.created_at DESC
+         LIMIT $${params.length - 1} OFFSET $${params.length}`,
+        params
+      )
+    ).rows as typeof events;
+
+    events = rows;
+    total = Number(countRow?.count) || 0;
+  }
+
+  // Page views branch (optional / dedicated filter)
+  if (includePageViews || onlyPageViews) {
+    const params: unknown[] = [safeDays];
+    let where = `created_at >= NOW() - ($1 * INTERVAL '1 day')`;
+    if (locale) {
+      params.push(locale);
+      where += ` AND COALESCE(locale, '—') = $${params.length}`;
+    }
+    if (q) {
+      params.push(q);
+      const i = params.length;
+      where += ` AND (
+        COALESCE(path, '') ILIKE $${i}
+        OR COALESCE(referrer, '') ILIKE $${i}
+        OR COALESCE(user_agent, '') ILIKE $${i}
+      )`;
+    }
+
+    if (onlyPageViews) {
+      const [countRow] = (
+        await pool.query(
+          `SELECT COUNT(*)::int AS count FROM page_views WHERE ${where}`,
+          params
+        )
+      ).rows as { count: number }[];
+      total = Number(countRow?.count) || 0;
+
+      params.push(limit, offset);
+      events = (
+        await pool.query(
+          `SELECT
+             id,
+             'page_view' AS source,
+             'page_view' AS event_type,
+             NULL::int AS product_id,
+             NULL::text AS product_name,
+             NULL::int AS quantity,
+             NULL::numeric AS value,
+             NULL::text AS currency,
+             path,
+             locale,
+             NULL::text AS session_id,
+             referrer,
+             user_agent,
+             NULL::jsonb AS meta,
+             created_at
+           FROM page_views
+           WHERE ${where}
+           ORDER BY created_at DESC
+           LIMIT $${params.length - 1} OFFSET $${params.length}`,
+          params
+        )
+      ).rows as typeof events;
+    } else if (offset === 0) {
+      // First page only: weave recent page views into the mixed feed
+      const remain = Math.max(10, Math.min(20, limit - Math.min(events.length, limit)));
+      params.push(remain);
+      const pageRows = (
+        await pool.query(
+          `SELECT
+             id,
+             'page_view' AS source,
+             'page_view' AS event_type,
+             NULL::int AS product_id,
+             NULL::text AS product_name,
+             NULL::int AS quantity,
+             NULL::numeric AS value,
+             NULL::text AS currency,
+             path,
+             locale,
+             NULL::text AS session_id,
+             referrer,
+             user_agent,
+             NULL::jsonb AS meta,
+             created_at
+           FROM page_views
+           WHERE ${where}
+           ORDER BY created_at DESC
+           LIMIT $${params.length}`,
+          params
+        )
+      ).rows as typeof events;
+
+      events = [...events, ...pageRows]
+        .sort(
+          (a, b) =>
+            new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
+        )
+        .slice(0, limit);
+    }
+  }
+
+  const locales = (await sql`
+    SELECT DISTINCT COALESCE(locale, '—') AS locale
+    FROM analytics_events
+    WHERE created_at >= NOW() - (${safeDays} * INTERVAL '1 day')
+      AND locale IS NOT NULL AND locale <> ''
+    ORDER BY locale ASC;
+  `) as { locale: string }[];
+
+  return {
+    days: safeDays,
+    limit,
+    offset,
+    total,
+    has_more: offset + events.length < total,
+    summary: [
+      ...summary,
+      ...(includePageViews || onlyPageViews
+        ? [{ event_type: "page_view", count: Number(pageViewCount?.count) || 0 }]
+        : []),
+    ],
+    locales: locales.map((l) => l.locale),
+    events: events.map((row) => ({
+      ...row,
+      value: row.value == null ? null : Number(row.value) || 0,
+      meta:
+        row.meta && typeof row.meta === "object"
+          ? (row.meta as Record<string, unknown>)
+          : null,
+    })),
   };
 }

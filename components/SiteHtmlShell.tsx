@@ -2,6 +2,7 @@ import Header from "@/components/layout/Header";
 import Footer from "@/components/layout/Footer";
 import { AppProvider } from "@/lib/GeneralProvider";
 import { BasketProvider } from "@/lib/BasketProvider";
+import { WishlistProvider } from "@/lib/WishlistProvider";
 import { registerServiceWorker } from "@/lib/registerSW";
 import { ErrorBoundary } from "@/components/shared/ErrorBoundary";
 import { WebVitals } from "@/components/shared/WebVitals";
@@ -204,12 +205,14 @@ export default function SiteHtmlShell({
         <ErrorBoundary>
           <AppProvider>
             <BasketProvider>
-              <I18nProvider locale={lang}>
-                <SmoothScrollInit />
-                <Header />
-                <MainContent>{children}</MainContent>
-                <Footer />
-              </I18nProvider>
+              <WishlistProvider>
+                <I18nProvider locale={lang}>
+                  <SmoothScrollInit />
+                  <Header />
+                  <MainContent>{children}</MainContent>
+                  <Footer />
+                </I18nProvider>
+              </WishlistProvider>
             </BasketProvider>
           </AppProvider>
         </ErrorBoundary>

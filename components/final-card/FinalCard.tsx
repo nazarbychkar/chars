@@ -14,6 +14,7 @@ import "swiper/css/scrollbar";
 import FormField, { validators } from "@/components/shared/FormField";
 import { useI18n } from "@/lib/i18n/I18nProvider";
 import { trackFbq, trackFbqPurchase } from "@/lib/fbq";
+import { trackAnalyticsEvent } from "@/lib/analyticsTrack";
 import BasketCrossSell from "@/components/basket/BasketCrossSell";
 import { getAvailableInstallmentParts } from "@/lib/chastConfig";
 import {
@@ -102,14 +103,25 @@ export default function FinalCard() {
       0
     );
     const numItems = items.reduce((s, i) => s + i.quantity, 0);
+    const rounded = Math.round(value * 100) / 100;
     trackFbq("InitiateCheckout", {
-      value: Math.round(value * 100) / 100,
+      value: rounded,
       currency: effectiveBasketCurrency,
       content_ids: items.map((i) => String(i.id)),
       content_type: "product",
       num_items: numItems,
     });
-  }, [items, effectiveBasketCurrency]);
+    trackAnalyticsEvent({
+      event_type: "initiate_checkout",
+      quantity: numItems,
+      value: rounded,
+      currency: effectiveBasketCurrency,
+      locale,
+      meta: {
+        content_ids: items.map((i) => i.id),
+      },
+    });
+  }, [items, effectiveBasketCurrency, locale]);
 
   const [comment, setComment] = useState("");
   const [paymentType, setPaymentType] = useState<

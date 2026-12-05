@@ -60,6 +60,7 @@ const navItems: NavItem[] = [
     subItems: [
       { name: "Відвідування", path: "/admin/analytics/visits", pro: false },
       { name: "Оплати", path: "/admin/analytics/payments", pro: false },
+      { name: "Журнал подій", path: "/admin/analytics/events", pro: false },
     ],
   },
 ];

@@ -3,6 +3,7 @@
 import { useAppContext } from "@/lib/GeneralProvider";
 import { useState, useEffect } from "react";
 import { useBasket } from "@/lib/BasketProvider";
+import { useWishlist } from "@/lib/WishlistProvider";
 import Image from "next/image";
 import Alert from "@/components/shared/Alert";
 import { getFirstProductImage } from "@/lib/getFirstProductImage";
@@ -14,6 +15,7 @@ import "swiper/css/navigation";
 import { useI18n } from "@/lib/i18n/I18nProvider";
 import { buildProductSlug } from "@/lib/slug";
 import { trackFbq } from "@/lib/fbq";
+import { trackAnalyticsEvent } from "@/lib/analyticsTrack";
 import { useBodyScrollLock } from "@/hooks/useBodyScrollLock";
 import {
   useAutoLocalizedText,
@@ -112,7 +114,9 @@ export default function ProductClient({ product: initialProduct }: ProductClient
   
   const { locale, withLocalePath, messages } = useI18n();
   const { addItem, items, currency } = useBasket();
+  const { has: inWishlist, toggle: toggleWishlist } = useWishlist();
   const effectiveCurrency = resolveEffectiveCurrency(currency, locale);
+  const isWishlisted = inWishlist(product.id);
 
   // Inject custom styles for smoother transitions
   useEffect(() => {
@@ -188,7 +192,7 @@ export default function ProductClient({ product: initialProduct }: ProductClient
     }
   }, [product, selectedColor]);
 
-  // Meta Pixel: ViewContent — перегляд сторінки товару
+  // ViewContent + first-party product_view
   useEffect(() => {
     if (!product?.id) return;
     const discount = product.discount_percentage ?? 0;
@@ -199,14 +203,40 @@ export default function ProductClient({ product: initialProduct }: ProductClient
       product.price_eur != null ? Number(product.price_eur) : null,
       product.price_usd != null ? Number(product.price_usd) : null
     );
-    const value = unit * factor;
+    const value = Math.round(unit * factor * 100) / 100;
     trackFbq("ViewContent", {
       content_ids: [String(product.id)],
       content_name: displayName,
       content_type: "product",
-      value: Math.round(value * 100) / 100,
+      value,
       currency: effectiveCurrency,
     });
+    trackAnalyticsEvent({
+      event_type: "product_view",
+      product_id: product.id,
+      product_name: displayName,
+      value,
+      currency: effectiveCurrency,
+      locale,
+    });
+    try {
+      const key = "recentlyViewedProducts";
+      const raw = localStorage.getItem(key);
+      const prev = raw ? (JSON.parse(raw) as { id: number }[]) : [];
+      const next = [
+        {
+          id: product.id,
+          name: displayName,
+          imageUrl: getFirstProductImage(product.media) || "",
+          price: Number(product.price),
+          viewedAt: Date.now(),
+        },
+        ...(Array.isArray(prev) ? prev.filter((x) => x.id !== product.id) : []),
+      ].slice(0, 20);
+      localStorage.setItem(key, JSON.stringify(next));
+    } catch {
+      // ignore
+    }
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [product?.id]);
 
@@ -761,16 +791,57 @@ export default function ProductClient({ product: initialProduct }: ProductClient
             </div>
           ) : null}
 
-          {/* Add to Cart Button — desktop inline; mobile uses sticky bar */}
-          <button
-            type="button"
-            disabled={isCartDisabled}
-            onClick={isCartDisabled ? undefined : handleAddToCart}
-            className={`hidden lg:block ${cartButtonClassName}`}
-            aria-label={cartButtonLabel}
-          >
-            {cartButtonLabel}
-          </button>
+          {/* Add to Cart + Wishlist — desktop */}
+          <div className="hidden lg:flex items-stretch gap-2">
+            <button
+              type="button"
+              disabled={isCartDisabled}
+              onClick={isCartDisabled ? undefined : handleAddToCart}
+              className={`flex-1 ${cartButtonClassName}`}
+              aria-label={cartButtonLabel}
+            >
+              {cartButtonLabel}
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                toggleWishlist({
+                  id: product.id,
+                  name: displayName,
+                  imageUrl: getFirstProductImage(product.media) || "",
+                  price: Number(product.price),
+                  price_eur:
+                    product.price_eur != null ? Number(product.price_eur) : null,
+                  price_usd:
+                    product.price_usd != null ? Number(product.price_usd) : null,
+                  discount_percentage: product.discount_percentage ?? null,
+                })
+              }
+              className={`shrink-0 px-4 border transition-all duration-200 ${
+                isDark
+                  ? "border-gray-500 text-gray-300 hover:border-white hover:text-white"
+                  : "border-gray-400 text-gray-700 hover:border-black hover:text-black"
+              } ${isWishlisted ? (isDark ? "bg-white/10" : "bg-black/5") : ""}`}
+              aria-label={
+                isWishlisted
+                  ? messages.product.wishlistRemoveLabel
+                  : messages.product.wishlistAddLabel
+              }
+              aria-pressed={isWishlisted}
+            >
+              <svg
+                width="22"
+                height="22"
+                viewBox="0 0 24 24"
+                fill={isWishlisted ? "currentColor" : "none"}
+                stroke="currentColor"
+                strokeWidth="1.6"
+                aria-hidden
+              >
+                <path d="M12 21s-6.7-4.35-9.33-7.4C.9 11.5 1.1 8.2 3.4 6.4c2-1.6 4.9-1.2 6.5.7L12 9.3l2.1-2.2c1.6-1.9 4.5-2.3 6.5-.7 2.3 1.8 2.5 5.1.73 7.2C18.7 16.65 12 21 12 21z" />
+              </svg>
+            </button>
+          </div>
 
           {/* Telegram Manager Link */}
           <a
@@ -971,7 +1042,7 @@ export default function ProductClient({ product: initialProduct }: ProductClient
         </div>
       </div>
 
-      {/* Mobile sticky add-to-cart — always visible while on product page */}
+      {/* Mobile sticky add-to-cart + wishlist */}
       <div
         className={`fixed inset-x-0 bottom-0 z-40 border-t px-3 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] shadow-[0_-4px_24px_rgba(0,0,0,0.08)] lg:hidden ${
           isDark
@@ -979,15 +1050,56 @@ export default function ProductClient({ product: initialProduct }: ProductClient
             : "border-stone-200 bg-white"
         }`}
       >
-        <button
-          type="button"
-          disabled={isCartDisabled}
-          onClick={isCartDisabled ? undefined : handleAddToCart}
-          className={cartButtonClassName}
-          aria-label={cartButtonLabel}
-        >
-          {cartButtonLabel}
-        </button>
+        <div className="flex items-stretch gap-2">
+          <button
+            type="button"
+            disabled={isCartDisabled}
+            onClick={isCartDisabled ? undefined : handleAddToCart}
+            className={`flex-1 ${cartButtonClassName}`}
+            aria-label={cartButtonLabel}
+          >
+            {cartButtonLabel}
+          </button>
+          <button
+            type="button"
+            onClick={() =>
+              toggleWishlist({
+                id: product.id,
+                name: displayName,
+                imageUrl: getFirstProductImage(product.media) || "",
+                price: Number(product.price),
+                price_eur:
+                  product.price_eur != null ? Number(product.price_eur) : null,
+                price_usd:
+                  product.price_usd != null ? Number(product.price_usd) : null,
+                discount_percentage: product.discount_percentage ?? null,
+              })
+            }
+            className={`shrink-0 px-4 border transition-all duration-200 ${
+              isDark
+                ? "border-gray-500 text-gray-300"
+                : "border-gray-400 text-gray-700"
+            } ${isWishlisted ? (isDark ? "bg-white/10" : "bg-black/5") : ""}`}
+            aria-label={
+              isWishlisted
+                ? messages.product.wishlistRemoveLabel
+                : messages.product.wishlistAddLabel
+            }
+            aria-pressed={isWishlisted}
+          >
+            <svg
+              width="22"
+              height="22"
+              viewBox="0 0 24 24"
+              fill={isWishlisted ? "currentColor" : "none"}
+              stroke="currentColor"
+              strokeWidth="1.6"
+              aria-hidden
+            >
+              <path d="M12 21s-6.7-4.35-9.33-7.4C.9 11.5 1.1 8.2 3.4 6.4c2-1.6 4.9-1.2 6.5.7L12 9.3l2.1-2.2c1.6-1.9 4.5-2.3 6.5-.7 2.3 1.8 2.5 5.1.73 7.2C18.7 16.65 12 21 12 21z" />
+            </svg>
+          </button>
+        </div>
       </div>
     </section>
   );

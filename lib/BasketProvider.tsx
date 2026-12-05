@@ -8,6 +8,8 @@ import React, {
   ReactNode,
 } from "react";
 import { trackFbq } from "@/lib/fbq";
+import { trackAnalyticsEvent } from "@/lib/analyticsTrack";
+import { getLocaleFromPath } from "@/lib/i18n/config";
 import {
   isSiteCurrency,
   resolveItemPrice,
@@ -105,26 +107,6 @@ export function BasketProvider({ children }: { children: ReactNode }) {
   }, [items]);
 
   function addItem(newItem: BasketItem, onError?: (message: string) => void): boolean {
-    const trackAddToCart = () => {
-      const curr: SiteCurrency =
-        currency && isSiteCurrency(currency) ? currency : "UAH";
-      const unit = resolveItemPrice(
-        curr,
-        newItem.price,
-        newItem.price_eur,
-        newItem.price_usd
-      );
-      const value = unit * newItem.quantity;
-      trackFbq("AddToCart", {
-        content_ids: [String(newItem.id)],
-        content_name: newItem.name,
-        content_type: "product",
-        value: Math.round(value * 100) / 100,
-        currency: curr,
-        num_items: newItem.quantity,
-      });
-    };
-
     let shouldAdd = true;
     let errorMessage = "";
 
@@ -135,12 +117,11 @@ export function BasketProvider({ children }: { children: ReactNode }) {
           i.size === newItem.size &&
           i.color === newItem.color
       );
-      
+
       if (existingIndex !== -1) {
         const existingItem = prevItems[existingIndex];
         const newQuantity = existingItem.quantity + newItem.quantity;
-        
-        // Check stock availability
+
         if (existingItem.stock !== undefined && newQuantity > existingItem.stock) {
           const available = existingItem.stock - existingItem.quantity;
           errorMessage = available <= 0
@@ -149,37 +130,95 @@ export function BasketProvider({ children }: { children: ReactNode }) {
           shouldAdd = false;
           return prevItems;
         }
-        
+
         const updated = [...prevItems];
         updated[existingIndex].quantity = newQuantity;
-        trackAddToCart();
         return updated;
       }
-      
-      // Check stock for new item
+
       if (newItem.stock !== undefined && newItem.quantity > newItem.stock) {
         errorMessage = `На жаль, доступно лише ${newItem.stock} шт. цього товару.`;
         shouldAdd = false;
         return prevItems;
       }
-      
-      trackAddToCart();
+
       return [...prevItems, newItem];
     });
 
-    // Call error callback if needed (after setState, but immediately)
     if (!shouldAdd && onError && errorMessage) {
-      // Use setTimeout to ensure state update is processed first
       setTimeout(() => onError(errorMessage), 0);
+      return false;
     }
-    
+
+    if (shouldAdd) {
+      const curr: SiteCurrency =
+        currency && isSiteCurrency(currency) ? currency : "UAH";
+      const unit = resolveItemPrice(
+        curr,
+        newItem.price,
+        newItem.price_eur,
+        newItem.price_usd
+      );
+      const value = Math.round(unit * newItem.quantity * 100) / 100;
+      const locale =
+        typeof window !== "undefined"
+          ? getLocaleFromPath(window.location.pathname)
+          : null;
+
+      trackFbq("AddToCart", {
+        content_ids: [String(newItem.id)],
+        content_name: newItem.name,
+        content_type: "product",
+        value,
+        currency: curr,
+        num_items: newItem.quantity,
+      });
+      trackAnalyticsEvent({
+        event_type: "add_to_cart",
+        product_id: newItem.id,
+        product_name: newItem.name,
+        quantity: newItem.quantity,
+        value,
+        currency: curr,
+        locale,
+        meta: {
+          size: newItem.size,
+          color: newItem.color || null,
+        },
+      });
+    }
+
     return shouldAdd;
   }
 
   function removeItem(id: number, size: string) {
+    const removed = items.find((item) => item.id === id && item.size === size);
     setItems((prev) =>
       prev.filter((item) => item.id !== id || item.size !== size)
     );
+    if (removed) {
+      const curr: SiteCurrency =
+        currency && isSiteCurrency(currency) ? currency : "UAH";
+      const unit = resolveItemPrice(
+        curr,
+        removed.price,
+        removed.price_eur,
+        removed.price_usd
+      );
+      trackAnalyticsEvent({
+        event_type: "remove_from_cart",
+        product_id: removed.id,
+        product_name: removed.name,
+        quantity: removed.quantity,
+        value: Math.round(unit * removed.quantity * 100) / 100,
+        currency: curr,
+        locale:
+          typeof window !== "undefined"
+            ? getLocaleFromPath(window.location.pathname)
+            : null,
+        meta: { size: removed.size, color: removed.color || null },
+      });
+    }
   }
 
   function updateQuantity(id: number, size: string, quantity: number, onError?: (message: string) => void): boolean {
