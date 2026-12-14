@@ -546,7 +546,12 @@ function EditProductPageContent() {
                 </div>
 
                 {/* Ціни: UAH / EUR / USD */}
-                <div className="mt-4 grid grid-cols-1 gap-4 md:grid-cols-3">
+                <p className="mt-4 text-xs text-gray-500">
+                  Базова ціна — в гривнях. € / $ можна задати вручну або масово
+                  перерахувати за курсом НБУ кнопкою «Перерахувати € / $» у списку
+                  продуктів (округлення вгору до 5).
+                </p>
+                <div className="mt-2 grid grid-cols-1 gap-4 md:grid-cols-3">
                   {/* UAH column */}
                   <div className="space-y-3">
                     <h3 className="text-sm font-semibold text-gray-700">

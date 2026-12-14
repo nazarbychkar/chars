@@ -49,6 +49,7 @@ export default function ProductsTable() {
 
   const [products, setProducts] = useState<Product[]>([]);
   const [loading, setLoading] = useState(true);
+  const [recalcLoading, setRecalcLoading] = useState(false);
 
   const searchQuery = searchParams.get("q") || "";
   const pageFromUrl = Math.max(1, Number(searchParams.get("page") || 1) || 1);
@@ -138,6 +139,61 @@ export default function ProductsTable() {
     window.location.reload();
   };
 
+  async function handleRecalculatePrices() {
+    if (recalcLoading) return;
+    setRecalcLoading(true);
+    try {
+      const ratesRes = await fetch("/api/products/recalculate-prices");
+      const ratesJson = await ratesRes.json().catch(() => null);
+      if (!ratesRes.ok || !ratesJson?.success) {
+        throw new Error(ratesJson?.error || "Не вдалося отримати курс НБУ");
+      }
+
+      const { usd, eur, date } = ratesJson.rates as {
+        usd: number;
+        eur: number;
+        date: string | null;
+      };
+
+      const ok = confirm(
+        `Перерахувати всі € та $ ціни за курсом НБУ?\n\n` +
+          `USD: ${usd.toFixed(4)} ₴\n` +
+          `EUR: ${eur.toFixed(4)} ₴\n` +
+          (date ? `Дата курсу: ${date}\n` : "") +
+          `\nФормула: ціна_₴ ÷ курс, потім вгору до 5 (402→405, 407→410).\n` +
+          `Базова ціна в гривні не змінюється.`
+      );
+      if (!ok) return;
+
+      const res = await fetch("/api/products/recalculate-prices", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ dryRun: false }),
+      });
+      const json = await res.json().catch(() => null);
+      if (!res.ok || !json?.success) {
+        throw new Error(json?.error || "Помилка перерахунку");
+      }
+
+      alert(
+        `Готово.\nОновлено: ${json.updated}\nБез змін: ${json.skipped}\n` +
+          `USD ${Number(json.rates?.usd).toFixed(4)} ₴ · EUR ${Number(
+            json.rates?.eur
+          ).toFixed(4)} ₴`
+      );
+      clearCache();
+    } catch (error) {
+      console.error("recalculate prices:", error);
+      alert(
+        error instanceof Error
+          ? error.message
+          : "Не вдалося перерахувати ціни"
+      );
+    } finally {
+      setRecalcLoading(false);
+    }
+  }
+
   async function handleDelete(productId: number) {
     if (!confirm("Ви впевнені, що хочете видалити цей продукт?")) return;
     try {
@@ -221,13 +277,23 @@ export default function ProductsTable() {
             spellCheck={false}
             className="w-full rounded-md border border-gray-200 px-3 py-2 text-sm shadow-sm placeholder:text-gray-400 focus:border-black focus:outline-none focus:ring-1 focus:ring-black dark:border-gray-700 dark:bg-gray-900 dark:text-white/90 dark:placeholder:text-white/40 sm:w-72"
           />
-          <div className="flex gap-2">
+          <div className="flex flex-wrap gap-2">
             <button
+              type="button"
+              onClick={() => void handleRecalculatePrices()}
+              disabled={recalcLoading}
+              className="inline-flex items-center justify-center rounded-md bg-blue-600 px-3 py-2 text-xs font-medium text-white hover:bg-blue-700 transition disabled:opacity-60"
+              title="Перерахувати € та $ за курсом НБУ з округленням до 5"
+            >
+              {recalcLoading ? "Курс НБУ…" : "Перерахувати € / $"}
+            </button>
+            <button
+              type="button"
               onClick={clearCache}
               className="inline-flex items-center justify-center rounded-md bg-gray-500 px-3 py-2 text-xs font-medium text-white hover:bg-gray-700 transition"
               title="Очистити кеш та перезавантажити дані"
             >
-              🔄 Оновити
+              Оновити
             </button>
             <Link
               href="/admin/products/add"

@@ -69,7 +69,6 @@ export async function runBackfillLocalization(
   const force = options.force ?? false;
   const dryRun = options.dryRun ?? false;
   const delayMs = options.delayMs ?? 250;
-  const rate = 50;
 
   const result: BackfillResult = {
     products: { updated: 0, skipped: 0 },
@@ -86,7 +85,6 @@ export async function runBackfillLocalization(
       description,
       description_en,
       description_de,
-      price,
       fabric_composition,
       fabric_composition_en,
       fabric_composition_de,
@@ -163,9 +161,8 @@ export async function runBackfillLocalization(
           }),
     ]);
 
-    const priceNumber = Number(product.price) || 0;
-    const priceEur =
-      priceNumber > 0 ? Number((priceNumber / rate).toFixed(2)) : 0;
+    // EUR/USD prices are managed separately via NBU recalculation
+    // (`/api/products/recalculate-prices`) — do not overwrite them here.
 
     if (!dryRun) {
       await sql`
@@ -178,8 +175,7 @@ export async function runBackfillLocalization(
           fabric_composition_en = ${fabricTr.en},
           fabric_composition_de = ${fabricTr.de},
           lining_description_en = ${liningTr.en},
-          lining_description_de = ${liningTr.de},
-          price_eur = ${priceEur}
+          lining_description_de = ${liningTr.de}
         WHERE id = ${product.id};
       `;
     }
