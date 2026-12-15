@@ -182,7 +182,7 @@ export async function PUT(
                 | {
                     size: string;
                     stock?: number;
-                    weight_grams?: number | null;
+                    weight_grams?: number | string | null;
                   }
             ) =>
               typeof s === "string"
