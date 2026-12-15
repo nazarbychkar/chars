@@ -123,6 +123,7 @@ function EditProductPageContent() {
   const [customColorHex, setCustomColorHex] = useState("#000000");
   const [colors, setColors] = useState<{ label: string; hex?: string }[]>([]);
   const [sizeStocks, setSizeStocks] = useState<Record<string, number>>({});
+  const [sizeWeights, setSizeWeights] = useState<Record<string, string>>({});
   const [allProducts, setAllProducts] = useState<ProductOption[]>([]);
   const [recommendedProductIds, setRecommendedProductIds] = useState<number[]>(
     []
@@ -196,14 +197,24 @@ function EditProductPageContent() {
             : []
         );
 
-        // Initialize sizeStocks from productData.sizes
+        // Initialize size stocks / weights from productData.sizes
         const initialStocks: Record<string, number> = {};
+        const initialWeights: Record<string, string> = {};
         (productData.sizes || []).forEach(
-          (s: { size: string; stock?: number }) => {
+          (s: {
+            size: string;
+            stock?: number;
+            weight_grams?: number | null;
+          }) => {
             initialStocks[s.size] = typeof s.stock === "number" ? s.stock : 0;
+            initialWeights[s.size] =
+              s.weight_grams == null || s.weight_grams === undefined
+                ? ""
+                : String(s.weight_grams);
           }
         );
         setSizeStocks(initialStocks);
+        setSizeWeights(initialWeights);
 
         setCategoryOptions(categoryData);
         setColors(productData.colors || []);
@@ -433,7 +444,14 @@ function EditProductPageContent() {
           ),
           top_sale_priority: Number(formData.topSalePriority || 0),
           extra_category_ids: extraCategoryIds.map((id) => Number(id)),
-          sizes: formData.sizes.map((s) => ({ size: s, stock: sizeStocks[s] ?? 0 })),
+          sizes: formData.sizes.map((s) => ({
+            size: s,
+            stock: sizeStocks[s] ?? 0,
+            weight_grams:
+              sizeWeights[s] === "" || sizeWeights[s] == null
+                ? null
+                : Math.max(0, Math.round(Number(sizeWeights[s])) || 0),
+          })),
           media: updatedMedia,
           top_sale: formData.topSale,
           limited_edition: formData.limitedEdition,
@@ -673,33 +691,72 @@ function EditProductPageContent() {
                       values.forEach((sz: string) => {
                         if (next[sz] === undefined) next[sz] = 0;
                       });
-                      // Remove stocks for sizes no longer selected
                       Object.keys(next).forEach((sz) => {
-                        if (!values.includes(sz)) delete (next as Record<string, number>)[sz];
+                        if (!values.includes(sz))
+                          delete (next as Record<string, number>)[sz];
+                      });
+                      return next;
+                    });
+                    setSizeWeights((prev) => {
+                      const next = { ...prev };
+                      values.forEach((sz: string) => {
+                        if (next[sz] === undefined) next[sz] = "";
+                      });
+                      Object.keys(next).forEach((sz) => {
+                        if (!values.includes(sz)) delete next[sz];
                       });
                       return next;
                     });
                   }}
                 />
 
-                {/* Per-size stock editor */}
+                {/* Per-size stock + weight editor */}
                 {formData.sizes?.length > 0 && (
                   <div className="mt-3 space-y-2">
-                    <Label>Кількість по розмірах</Label>
-                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                    <Label>Кількість і вага по розмірах</Label>
+                    <p className="text-xs text-gray-500">
+                      Вага в грамах (напр. 870 для S, 1050 для L) — для розрахунку
+                      міжнародної доставки.
+                    </p>
+                    <div className="space-y-2">
                       {formData.sizes.map((sz) => (
-                        <div key={sz} className="flex items-center gap-2 border rounded px-2 py-1">
+                        <div
+                          key={sz}
+                          className="flex flex-wrap items-center gap-2 border rounded px-2 py-2"
+                        >
                           <span className="min-w-10 text-sm font-medium">{sz}</span>
-                          <input
-                            type="number"
-                            min={0}
-                            value={sizeStocks[sz] ?? 0}
-                            onChange={(e) => {
-                              const val = Math.max(0, Number(e.target.value) || 0);
-                              setSizeStocks((prev) => ({ ...prev, [sz]: val }));
-                            }}
-                            className="w-20 border rounded px-2 py-1 text-sm dark:bg-gray-800 dark:text-white"
-                          />
+                          <label className="flex items-center gap-1 text-xs text-gray-500">
+                            шт
+                            <input
+                              type="number"
+                              min={0}
+                              value={sizeStocks[sz] ?? 0}
+                              onChange={(e) => {
+                                const val = Math.max(
+                                  0,
+                                  Number(e.target.value) || 0
+                                );
+                                setSizeStocks((prev) => ({ ...prev, [sz]: val }));
+                              }}
+                              className="w-20 border rounded px-2 py-1 text-sm dark:bg-gray-800 dark:text-white"
+                            />
+                          </label>
+                          <label className="flex items-center gap-1 text-xs text-gray-500">
+                            г
+                            <input
+                              type="number"
+                              min={0}
+                              value={sizeWeights[sz] ?? ""}
+                              onChange={(e) =>
+                                setSizeWeights((prev) => ({
+                                  ...prev,
+                                  [sz]: e.target.value,
+                                }))
+                              }
+                              placeholder="грам"
+                              className="w-24 border rounded px-2 py-1 text-sm dark:bg-gray-800 dark:text-white"
+                            />
+                          </label>
                         </div>
                       ))}
                     </div>

@@ -98,6 +98,24 @@ const migrations = [
       ADD COLUMN IF NOT EXISTS priority INT DEFAULT 0;
     `,
   },
+  {
+    id: "2026-12-15_product_size_weight_and_shipping",
+    description:
+      "Add weight_grams per size and shipping fields on orders for international quotes",
+    sql: `
+      ALTER TABLE product_sizes
+      ADD COLUMN IF NOT EXISTS weight_grams INTEGER;
+
+      ALTER TABLE orders
+      ADD COLUMN IF NOT EXISTS shipping_cost NUMERIC(10,2) DEFAULT 0;
+
+      ALTER TABLE orders
+      ADD COLUMN IF NOT EXISTS shipping_weight_grams INTEGER;
+
+      ALTER TABLE orders
+      ADD COLUMN IF NOT EXISTS shipping_country TEXT;
+    `,
+  },
 ];
 
 async function ensureMigrationsTable(pool) {

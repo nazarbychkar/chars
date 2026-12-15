@@ -53,6 +53,7 @@ export default function FormElements() {
   >({});
   const [sizes, setSizes] = useState<string[]>([]);
   const [sizeStocks, setSizeStocks] = useState<Record<string, number>>({});
+  const [sizeWeights, setSizeWeights] = useState<Record<string, string>>({});
   // const [images, setImages] = useState<File[]>([]);
 
   const [topSale, setTopSale] = useState(false);
@@ -250,10 +251,14 @@ export default function FormElements() {
         uploadedMedia = uploadData.media || [];
       }
 
-      // 2) Convert sizes and stocks to the format expected by API
+      // 2) Convert sizes, stocks and weights to the format expected by API
       const sizesWithStock = sizes.map((size) => ({
         size,
         stock: sizeStocks[size] ?? 0,
+        weight_grams:
+          sizeWeights[size] === "" || sizeWeights[size] == null
+            ? null
+            : Math.max(0, Math.round(Number(sizeWeights[size])) || 0),
       }));
 
       // 3) Create product via JSON body (no files)
@@ -485,13 +490,21 @@ export default function FormElements() {
                     defaultSelected={sizes}
                     onChange={(values: string[]) => {
                       setSizes(values);
-                      // Ensure stocks exist for any newly added size
                       setSizeStocks((prev) => {
                         const next = { ...prev };
                         values.forEach((sz: string) => {
                           if (next[sz] === undefined) next[sz] = 0;
                         });
-                        // Remove stocks for sizes no longer selected
+                        Object.keys(next).forEach((sz) => {
+                          if (!values.includes(sz)) delete next[sz];
+                        });
+                        return next;
+                      });
+                      setSizeWeights((prev) => {
+                        const next = { ...prev };
+                        values.forEach((sz: string) => {
+                          if (next[sz] === undefined) next[sz] = "";
+                        });
                         Object.keys(next).forEach((sz) => {
                           if (!values.includes(sz)) delete next[sz];
                         });
@@ -502,14 +515,17 @@ export default function FormElements() {
                   />
                 </div>
 
-                {/* Per-size stock editor */}
+                {/* Per-size stock + weight editor */}
                 {sizes.length > 0 && (
                   <div className="space-y-2">
-                    <Label>Кількість на складі для кожного розміру</Label>
+                    <Label>Кількість і вага (г) для кожного розміру</Label>
                     <div className="space-y-2">
                       {sizes.map((size) => (
-                        <div key={size} className="flex items-center gap-2">
-                          <Label className="w-20 mb-0">{size}:</Label>
+                        <div
+                          key={size}
+                          className="flex flex-wrap items-center gap-2"
+                        >
+                          <Label className="w-12 mb-0">{size}:</Label>
                           <Input
                             type="number"
                             min="0"
@@ -517,11 +533,27 @@ export default function FormElements() {
                             onChange={(e) =>
                               setSizeStocks((prev) => ({
                                 ...prev,
-                                [size]: Math.max(0, parseInt(e.target.value) || 0),
+                                [size]: Math.max(
+                                  0,
+                                  parseInt(e.target.value) || 0
+                                ),
                               }))
                             }
-                            placeholder="0"
-                            className="flex-1"
+                            placeholder="шт"
+                            className="w-24"
+                          />
+                          <Input
+                            type="number"
+                            min="0"
+                            value={sizeWeights[size] ?? ""}
+                            onChange={(e) =>
+                              setSizeWeights((prev) => ({
+                                ...prev,
+                                [size]: e.target.value,
+                              }))
+                            }
+                            placeholder="вага, г"
+                            className="w-28"
                           />
                         </div>
                       ))}

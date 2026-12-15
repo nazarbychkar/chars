@@ -159,6 +159,10 @@ type Messages = {
     postalCodeLabel: string;
     postalCodePlaceholder: string;
     internationalInfo: string;
+    shippingLabel: string;
+    shippingWeightHint: (kg: string) => string;
+    shippingMissingWeightHint: string;
+    shippingManualHint: string;
     orderCreatedRedirecting: string;
     orderCreatedInstallments: string;
     paymentStatusTitle: string;
@@ -533,7 +537,13 @@ export const messages: MessagesMap = {
       postalCodeLabel: "Поштовий індекс *",
       postalCodePlaceholder: "ZIP / Поштовий індекс",
       internationalInfo:
-        "Вартість та строки міжнародної доставки розраховуються за тарифами перевізника у вашій країні. Після оформлення замовлення ми зв’яжемося з вами, щоб узгодити службу доставки та точну вартість.",
+        "Вартість міжнародної доставки рахується за вагою товарів і країною. Сума додається до оплати на сайті. Для «Інша країна» вартість узгоджуємо після замовлення.",
+      shippingLabel: "Доставка",
+      shippingWeightHint: (kg) => `орієнтовна вага: ${kg} кг`,
+      shippingMissingWeightHint:
+        "У частини товарів не вказана вага — тариф може бути уточнено менеджером.",
+      shippingManualHint:
+        "Для цієї країни вартість доставки узгоджуємо після оформлення замовлення.",
       errorRequiredFields:
         "Будь ласка, заповніть усі необхідні поля, щоб ми змогли швидко обробити ваше замовлення ✨",
       errorFullName:
@@ -975,7 +985,13 @@ export const messages: MessagesMap = {
       postalCodeLabel: "Postleitzahl *",
       postalCodePlaceholder: "PLZ / Postleitzahl",
       internationalInfo:
-        "Kosten und Lieferzeiten des internationalen Versands werden gemäß den Tarifen des Versanddienstleisters in Ihrem Land berechnet. Nach Aufgabe der Bestellung kontaktieren wir Sie, um den Versanddienst und die genauen Kosten zu bestätigen.",
+        "Die internationalen Versandkosten werden nach Gewicht und Land berechnet und zur Online-Zahlung hinzugefügt. Bei «Anderes Land» stimmen wir die Kosten nach der Bestellung ab.",
+      shippingLabel: "Versand",
+      shippingWeightHint: (kg) => `ca. Gewicht: ${kg} kg`,
+      shippingMissingWeightHint:
+        "Bei einigen Produkten fehlt das Gewicht — der Tarif kann vom Manager angepasst werden.",
+      shippingManualHint:
+        "Für dieses Land stimmen wir die Versandkosten nach der Bestellung ab.",
       errorRequiredFields:
         "Bitte füllen Sie alle erforderlichen Felder aus, damit wir Ihre Bestellung schnell bearbeiten können ✨",
       errorFullName:
@@ -1415,7 +1431,13 @@ export const messages: MessagesMap = {
       postalCodeLabel: "Postal code *",
       postalCodePlaceholder: "ZIP / Postal code",
       internationalInfo:
-        "International shipping cost and delivery time are calculated according to the carrier's tariffs in your country. After placing the order, we will contact you to confirm the carrier and the exact cost.",
+        "International shipping is calculated from product weight and destination, then added to your online payment. For “Other country” we confirm shipping after the order.",
+      shippingLabel: "Shipping",
+      shippingWeightHint: (kg) => `approx. weight: ${kg} kg`,
+      shippingMissingWeightHint:
+        "Some products have no weight set — the rate may be adjusted by the manager.",
+      shippingManualHint:
+        "For this country, shipping cost is confirmed after you place the order.",
       errorRequiredFields:
         "Please fill in all required fields so we can process your order quickly ✨",
       errorFullName:

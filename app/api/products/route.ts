@@ -155,8 +155,26 @@ export async function POST(req: Request) {
         discount_percentage,
         priority: normalizedPriority,
         sizes: Array.isArray(sizes)
-          ? (sizes as (string | { size: string; stock?: number | string })[]).map((s) =>
-              typeof s === "string" ? { size: s, stock: 0 } : { size: s.size, stock: Number(s.stock ?? 0) }
+          ? (
+              sizes as (
+                | string
+                | {
+                    size: string;
+                    stock?: number | string;
+                    weight_grams?: number | string | null;
+                  }
+              )[]
+            ).map((s) =>
+              typeof s === "string"
+                ? { size: s, stock: 0, weight_grams: null }
+                : {
+                    size: s.size,
+                    stock: Number(s.stock ?? 0),
+                    weight_grams:
+                      s.weight_grams == null || s.weight_grams === ""
+                        ? null
+                        : Math.max(0, Math.round(Number(s.weight_grams)) || 0),
+                  }
             )
           : [],
         media,

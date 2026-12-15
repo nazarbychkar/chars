@@ -75,6 +75,21 @@ let productPlacementColumnsEnsured = false;
 let priceUsdColumnEnsured = false;
 let categoryDiscountColumnEnsured = false;
 let subcategoryDiscountColumnEnsured = false;
+let productSizeWeightEnsured = false;
+
+export async function ensureProductSizeWeightColumn(): Promise<void> {
+  if (productSizeWeightEnsured) return;
+  try {
+    await sql`
+      ALTER TABLE product_sizes
+      ADD COLUMN IF NOT EXISTS weight_grams INTEGER
+    `;
+    productSizeWeightEnsured = true;
+  } catch (error) {
+    console.error("[sql] ensureProductSizeWeightColumn failed:", error);
+    throw error;
+  }
+}
 
 export async function ensureCategoryDiscountColumn(): Promise<void> {
   if (categoryDiscountColumnEnsured) return;
@@ -417,6 +432,7 @@ export async function sqlGetProduct(id: number) {
   await ensureAvailabilityStatusColumn();
   await ensureProductPlacementColumns();
   await ensurePriceUsdColumn();
+  await ensureProductSizeWeightColumn();
   const rows = await sql`
     SELECT
       p.id,
@@ -459,7 +475,11 @@ export async function sqlGetProduct(id: number) {
     LEFT JOIN subcategories sc ON p.subcategory_id = sc.id
     LEFT JOIN LATERAL (
       SELECT JSON_AGG(
-        JSONB_BUILD_OBJECT('size', s.size, 'stock', s.stock)
+        JSONB_BUILD_OBJECT(
+          'size', s.size,
+          'stock', s.stock,
+          'weight_grams', s.weight_grams
+        )
       ) AS sizes
       FROM product_sizes s
       WHERE s.product_id = p.id
@@ -927,7 +947,7 @@ export async function sqlPostProduct(product: {
   has_lining?: boolean;
   lining_description?: string;
   recommended_product_ids?: number[];
-  sizes?: { size: string; stock: number }[];
+  sizes?: { size: string; stock: number; weight_grams?: number | null }[];
   media?: { type: string; url: string }[];
   colors?: { label: string; hex?: string | null }[];
 }) {
@@ -935,6 +955,7 @@ export async function sqlPostProduct(product: {
   await ensureAvailabilityStatusColumn();
   await ensureProductPlacementColumns();
   await ensurePriceUsdColumn();
+  await ensureProductSizeWeightColumn();
   const extraCategoryIds = product.extra_category_ids?.length
     ? product.extra_category_ids
     : [];
@@ -989,9 +1010,13 @@ export async function sqlPostProduct(product: {
 
   if (product.sizes?.length) {
     for (const size of product.sizes) {
+      const weight =
+        size.weight_grams == null || size.weight_grams === undefined
+          ? null
+          : Math.max(0, Math.round(Number(size.weight_grams)) || 0);
       await sql`
-        INSERT INTO product_sizes (product_id, size, stock)
-        VALUES (${productId}, ${size.size}, ${size.stock});
+        INSERT INTO product_sizes (product_id, size, stock, weight_grams)
+        VALUES (${productId}, ${size.size}, ${size.stock}, ${weight});
       `;
     }
   }
@@ -1049,7 +1074,7 @@ export async function sqlPutProduct(
     has_lining?: boolean;
     lining_description?: string;
     recommended_product_ids?: number[];
-    sizes?: { size: string; stock: number }[];
+    sizes?: { size: string; stock: number; weight_grams?: number | null }[];
     media?: { type: string; url: string }[];
     colors?: { label: string; hex?: string | null }[];
   }
@@ -1146,11 +1171,16 @@ export async function sqlPutProduct(
   }
 
   // Step 6: Re-insert new sizes
+  await ensureProductSizeWeightColumn();
   if (update.sizes?.length) {
     for (const size of update.sizes) {
+      const weight =
+        size.weight_grams == null || size.weight_grams === undefined
+          ? null
+          : Math.max(0, Math.round(Number(size.weight_grams)) || 0);
       await sql`
-        INSERT INTO product_sizes (product_id, size, stock)
-        VALUES (${id}, ${size.size}, ${size.stock});
+        INSERT INTO product_sizes (product_id, size, stock, weight_grams)
+        VALUES (${id}, ${size.size}, ${size.stock}, ${weight});
       `;
     }
   }
@@ -1251,6 +1281,9 @@ type OrderInput = {
   certificate_discount?: number;
   promo_code?: string | null;
   promo_discount?: number;
+  shipping_cost?: number;
+  shipping_weight_grams?: number | null;
+  shipping_country?: string | null;
   items: {
     product_id: number;
     size: string;
@@ -1383,6 +1416,9 @@ export async function sqlPostOrder(order: OrderInput) {
     await query`ALTER TABLE orders ADD COLUMN IF NOT EXISTS promo_discount NUMERIC(10,2) DEFAULT 0;`;
     await query`ALTER TABLE orders ADD COLUMN IF NOT EXISTS email_sent_at TIMESTAMPTZ;`;
     await query`ALTER TABLE orders ADD COLUMN IF NOT EXISTS payment_reference TEXT;`;
+    await query`ALTER TABLE orders ADD COLUMN IF NOT EXISTS shipping_cost NUMERIC(10,2) DEFAULT 0;`;
+    await query`ALTER TABLE orders ADD COLUMN IF NOT EXISTS shipping_weight_grams INTEGER;`;
+    await query`ALTER TABLE orders ADD COLUMN IF NOT EXISTS shipping_country TEXT;`;
 
     const inserted = await query`
       INSERT INTO orders (
@@ -1391,7 +1427,8 @@ export async function sqlPostOrder(order: OrderInput) {
         comment, payment_type, invoice_id, payment_status,
         currency, locale, gift_certificate_code, certificate_discount,
         promo_code, promo_discount,
-        payment_reference
+        payment_reference,
+        shipping_cost, shipping_weight_grams, shipping_country
       )
       VALUES (
         ${order.customer_name}, ${order.phone_number}, ${order.email || null},
@@ -1402,7 +1439,10 @@ export async function sqlPostOrder(order: OrderInput) {
         ${order.certificate_discount ?? 0},
         ${order.promo_code || null},
         ${order.promo_discount ?? 0},
-        ${order.payment_reference || null}
+        ${order.payment_reference || null},
+        ${order.shipping_cost ?? 0},
+        ${order.shipping_weight_grams ?? null},
+        ${order.shipping_country || null}
       )
       RETURNING id;
     `;
@@ -1880,11 +1920,42 @@ async function ensureOrderExtendedColumns() {
   await sql`ALTER TABLE orders ADD COLUMN IF NOT EXISTS promo_discount NUMERIC(10,2) DEFAULT 0;`;
   await sql`ALTER TABLE orders ADD COLUMN IF NOT EXISTS email_sent_at TIMESTAMPTZ;`;
   await sql`ALTER TABLE orders ADD COLUMN IF NOT EXISTS payment_reference TEXT;`;
+  await sql`ALTER TABLE orders ADD COLUMN IF NOT EXISTS shipping_cost NUMERIC(10,2) DEFAULT 0;`;
+  await sql`ALTER TABLE orders ADD COLUMN IF NOT EXISTS shipping_weight_grams INTEGER;`;
+  await sql`ALTER TABLE orders ADD COLUMN IF NOT EXISTS shipping_country TEXT;`;
   await sql`
     CREATE UNIQUE INDEX IF NOT EXISTS orders_payment_reference_uidx
     ON orders (payment_reference)
     WHERE payment_reference IS NOT NULL
   `;
+}
+
+export async function sqlGetProductSizeWeights(
+  keys: { product_id: number; size: string }[]
+): Promise<{ product_id: number; size: string; weight_grams: number | null }[]> {
+  await ensureProductSizeWeightColumn();
+  if (!keys.length) return [];
+
+  const productIds = [...new Set(keys.map((k) => k.product_id))];
+  const rows = (await sql`
+    SELECT product_id, size, weight_grams
+    FROM product_sizes
+    WHERE product_id = ANY(${productIds});
+  `) as {
+    product_id: number;
+    size: string;
+    weight_grams: number | null;
+  }[];
+
+  const wanted = new Set(keys.map((k) => `${k.product_id}::${k.size}`));
+  return rows
+    .filter((r) => wanted.has(`${r.product_id}::${r.size}`))
+    .map((r) => ({
+      product_id: r.product_id,
+      size: r.size,
+      weight_grams:
+        r.weight_grams == null ? null : Number(r.weight_grams) || null,
+    }));
 }
 
 export async function sqlGetOrderByPaymentReference(reference: string) {

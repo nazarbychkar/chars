@@ -29,6 +29,7 @@ const INSTALLMENT_PARTS_OPTIONS = getAvailableInstallmentParts();
 const COUNTRY_OPTIONS = [
   { code: "UA", uk: "Україна", en: "Ukraine", de: "Ukraine" },
   { code: "PL", uk: "Польща", en: "Poland", de: "Polen" },
+  { code: "MD", uk: "Молдова", en: "Moldova", de: "Moldau" },
   { code: "DE", uk: "Німеччина", en: "Germany", de: "Deutschland" },
   { code: "CZ", uk: "Чехія", en: "Czech Republic", de: "Tschechien" },
   { code: "SK", uk: "Словаччина", en: "Slovakia", de: "Slowakei" },
@@ -145,6 +146,10 @@ export default function FinalCard() {
   const [countryName, setCountryName] = useState("");
   const [postalCode, setPostalCode] = useState("");
   const [streetAddress, setStreetAddress] = useState("");
+  const [shippingCost, setShippingCost] = useState(0);
+  const [shippingWeightGrams, setShippingWeightGrams] = useState(0);
+  const [shippingApplicable, setShippingApplicable] = useState(false);
+  const [shippingMissingWeights, setShippingMissingWeights] = useState(false);
   const [submittedOrder, setSubmittedOrder] = useState<{
     items: typeof items;
     orderCurrency: SiteCurrency;
@@ -217,8 +222,67 @@ export default function FinalCard() {
   const amountAfterPromo = () =>
     Math.max(0, cartTotal - promoDiscount);
 
-  const payableTotal = () =>
+  const goodsPayable = () =>
     Math.max(0, amountAfterPromo() - certificateDiscount);
+
+  const payableTotal = () =>
+    Math.max(0, goodsPayable() + (shippingApplicable ? shippingCost : 0));
+
+  // International shipping quote from weight + country
+  useEffect(() => {
+    if (isUkraineShipping || items.length === 0) {
+      setShippingCost(0);
+      setShippingWeightGrams(0);
+      setShippingApplicable(false);
+      setShippingMissingWeights(false);
+      return;
+    }
+
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      void (async () => {
+        try {
+          const res = await fetch("/api/shipping/quote", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              country_code: countryCode,
+              delivery_method: deliveryMethod,
+              currency: effectiveBasketCurrency,
+              items: items.map((item) => ({
+                product_id: item.id,
+                size: item.size,
+                quantity: item.quantity,
+                weight_grams: item.weight_grams ?? null,
+              })),
+            }),
+          });
+          const data = await res.json().catch(() => null);
+          if (cancelled || !res.ok || !data?.quote) return;
+          setShippingApplicable(Boolean(data.quote.applicable));
+          setShippingCost(Number(data.quote.amount) || 0);
+          setShippingWeightGrams(Number(data.quote.weight_grams) || 0);
+          setShippingMissingWeights(Boolean(data.quote.missing_weights));
+        } catch {
+          if (!cancelled) {
+            setShippingApplicable(false);
+            setShippingCost(0);
+          }
+        }
+      })();
+    }, 250);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [
+    isUkraineShipping,
+    countryCode,
+    deliveryMethod,
+    effectiveBasketCurrency,
+    items,
+  ]);
 
   const revalidateCertificateAgainstTotal = async (
     code: string,
@@ -499,6 +563,7 @@ export default function FinalCard() {
         total_amount: fullAmount.toFixed(2),
         currency: checkoutCurrency,
         locale,
+        country_code: isUkraineShipping ? "UA" : countryCode,
         items: apiItems,
         gift_certificate_code: appliedCertificateCode,
         promo_code: appliedPromoCode,
@@ -2148,6 +2213,38 @@ export default function FinalCard() {
                     </div>
                   </div>
                 )}
+                {shippingApplicable && (
+                  <div className="flex justify-between text-base sm:text-xl font-normal">
+                    <div>
+                      {messages.checkout.shippingLabel}
+                      {shippingWeightGrams > 0 ? (
+                        <span className="block text-xs text-gray-500 font-light normal-case">
+                          {messages.checkout.shippingWeightHint(
+                            (shippingWeightGrams / 1000).toFixed(
+                              shippingWeightGrams >= 1000 ? 2 : 3
+                            )
+                          )}
+                        </span>
+                      ) : null}
+                      {shippingMissingWeights ? (
+                        <span className="block text-xs text-amber-600 font-light normal-case">
+                          {messages.checkout.shippingMissingWeightHint}
+                        </span>
+                      ) : null}
+                    </div>
+                    <div className="font-['Helvetica']">
+                      {shippingCost.toFixed(2)}{" "}
+                      {currencySymbol(effectiveBasketCurrency)}
+                    </div>
+                  </div>
+                )}
+                {!isUkraineShipping &&
+                  !shippingApplicable &&
+                  countryCode === "OTHER" && (
+                    <div className="text-xs text-gray-500">
+                      {messages.checkout.shippingManualHint}
+                    </div>
+                  )}
                 <div className="flex justify-between text-base sm:text-2xl font-normal pt-2 border-t">
                   <div>{messages.checkout.totalLabel}</div>
                   <div className="font-['Helvetica'] leading-relaxed tracking-wide">

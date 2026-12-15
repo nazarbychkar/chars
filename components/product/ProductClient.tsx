@@ -82,7 +82,7 @@ interface ProductClientProps {
     description_en?: string | null;
     description_de?: string | null;
     media?: { url: string; type: string }[];
-    sizes?: { size: string; stock: string }[];
+    sizes?: { size: string; stock: string; weight_grams?: number | null }[];
     colors?: { label: string; hex?: string | null }[];
     fabric_composition?: string;
     fabric_composition_en?: string | null;
@@ -337,11 +337,17 @@ export default function ProductClient({ product: initialProduct }: ProductClient
       return;
     }
 
-    // Find stock for selected size
-    const selectedSizeData = (product.sizes as { size: string; stock?: number | string }[] | undefined)?.find(
-      (s) => s.size === selectedSize
-    );
+    // Find stock / weight for selected size
+    const selectedSizeData = (
+      product.sizes as
+        | { size: string; stock?: number | string; weight_grams?: number | null }[]
+        | undefined
+    )?.find((s) => s.size === selectedSize);
     const availableStock = selectedSizeData ? Number(selectedSizeData.stock ?? 0) : 0;
+    const weightGrams =
+      selectedSizeData?.weight_grams == null
+        ? null
+        : Math.max(0, Math.round(Number(selectedSizeData.weight_grams)) || 0);
 
     // Check if item already exists in basket
     const existingItem = items.find(
@@ -392,6 +398,7 @@ export default function ProductClient({ product: initialProduct }: ProductClient
         color: selectedColor || undefined,
         discount_percentage: product.discount_percentage,
         stock: availableStock,
+        weight_grams: weightGrams,
       },
       (errorMessage) => {
         // This callback is called if adding fails due to stock

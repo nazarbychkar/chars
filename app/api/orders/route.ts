@@ -7,6 +7,7 @@ import {
   sqlCalculatePromoDiscount,
   sqlGetOrderByInvoiceId,
   sqlUpdatePaymentStatus,
+  sqlGetProductSizeWeights,
 } from "@/lib/sql";
 import crypto from "crypto";
 import { normalizeGiftCertificateCode } from "@/lib/giftCertificateCode";
@@ -24,6 +25,7 @@ import {
 } from "@/lib/monoChast";
 import { getPublicUrl } from "@/lib/mono";
 import { isValidInstallmentPartsCount } from "@/lib/chastConfig";
+import { quoteShipping, sumCartWeightGrams } from "@/lib/shipping";
 
 type IncomingOrderItem = {
   product_id?: number | string;
@@ -121,6 +123,7 @@ export async function POST(req: NextRequest) {
       gift_certificate_code,
       promo_code,
       installment_parts_count,
+      country_code,
     } = body;
 
     requestLocale = typeof locale === "string" ? locale : null;
@@ -300,10 +303,43 @@ export async function POST(req: NextRequest) {
     }
   }
 
-  const payableBeforePrepay = Math.max(
-    0,
-    amountAfterPromo - certificateDiscount
-  );
+  const payableGoods = Math.max(0, amountAfterPromo - certificateDiscount);
+
+  // Server-side shipping quote (international only)
+  let shippingCost = 0;
+  let shippingWeightGrams: number | null = null;
+  let shippingCountry: string | null =
+    typeof country_code === "string" ? country_code.toUpperCase() : null;
+
+  if (delivery_method === "international_shipping" || (shippingCountry && shippingCountry !== "UA")) {
+    const weightKeys = normalizedItems.map((item) => ({
+      product_id: item.product_id,
+      size: item.size,
+    }));
+    const dbWeights = await sqlGetProductSizeWeights(weightKeys);
+    const weightMap = new Map(
+      dbWeights.map((w) => [`${w.product_id}::${w.size}`, w.weight_grams])
+    );
+    const lines = normalizedItems.map((item) => ({
+      quantity: item.quantity,
+      weight_grams: weightMap.get(`${item.product_id}::${item.size}`) ?? null,
+    }));
+    const { totalGrams, missing } = sumCartWeightGrams(lines);
+    const quote = await quoteShipping({
+      countryCode: shippingCountry,
+      deliveryMethod: delivery_method,
+      weightGrams: totalGrams,
+      currency: orderCurrency,
+      missingWeights: missing,
+    });
+    if (quote.applicable) {
+      shippingCost = quote.amount;
+      shippingWeightGrams = quote.weight_grams;
+      shippingCountry = quote.country_code;
+    }
+  }
+
+  const payableBeforePrepay = payableGoods + shippingCost;
   const amountToPay = isPrepay ? 300 : payableBeforePrepay;
 
   const IS_DEV =
@@ -315,6 +351,12 @@ export async function POST(req: NextRequest) {
   const isUsdForMono = !IS_DEV && orderCurrency === "USD";
   const monoCurrencyCode = isUsdForMono ? 840 : isEuroForMono ? 978 : 980;
   const amountInMinorUnits = Math.round(amountToPay * 100);
+
+  const shippingOrderFields = {
+    shipping_cost: shippingCost,
+    shipping_weight_grams: shippingWeightGrams,
+    shipping_country: shippingCountry,
+  };
 
   const orderLocale = typeof locale === "string" ? locale : null;
   const localePath =
@@ -361,6 +403,7 @@ export async function POST(req: NextRequest) {
       certificate_discount: certificateDiscount,
       promo_code: appliedPromoCode,
       promo_discount: promoDiscount,
+      ...shippingOrderFields,
       items: orderItemsPayload,
     });
 
@@ -380,6 +423,7 @@ export async function POST(req: NextRequest) {
     console.log("[POST /api/orders] Amount calculation:", {
       fullAmount,
       certificateDiscount,
+      shippingCost,
       amountToPay,
       amountInMinorUnits,
       payment_type,
@@ -399,6 +443,17 @@ export async function POST(req: NextRequest) {
         ? `${item.product_id}-${item.size}-${item.color}`
         : `${item.product_id}-${item.size}`,
     }));
+
+    if (shippingCost > 0) {
+      basketOrder.push({
+        name: "Shipping / Доставка",
+        qty: 1,
+        sum: Math.round(shippingCost * 100),
+        total: Math.round(shippingCost * 100),
+        unit: "шт.",
+        code: "shipping",
+      });
+    }
 
     const reference = crypto.randomUUID();
     console.log("[POST /api/orders] Generated reference:", reference);
@@ -564,6 +619,11 @@ export async function POST(req: NextRequest) {
         payment_status: "pending",
         currency: orderCurrency,
         locale: typeof locale === "string" ? locale : null,
+        gift_certificate_code: appliedCertificateCode,
+        certificate_discount: certificateDiscount,
+        promo_code: appliedPromoCode,
+        promo_discount: promoDiscount,
+        ...shippingOrderFields,
         items: normalizedItems.map(
           ({ product_id, size, quantity, price, color }) => ({
             product_id,
@@ -628,6 +688,13 @@ export async function POST(req: NextRequest) {
         count: item.quantity,
         sum: Math.round(item.price * item.quantity * 100) / 100,
       }));
+      if (shippingCost > 0) {
+        chastProducts.push({
+          name: "Shipping / Доставка",
+          count: 1,
+          sum: Math.round(shippingCost * 100) / 100,
+        });
+      }
 
       console.log("[POST /api/orders] Creating Chast order for:", reference);
 
@@ -672,6 +739,7 @@ export async function POST(req: NextRequest) {
         certificate_discount: certificateDiscount,
         promo_code: appliedPromoCode,
         promo_discount: promoDiscount,
+        ...shippingOrderFields,
         items: orderItemsPayload,
       });
 
@@ -767,6 +835,7 @@ export async function POST(req: NextRequest) {
       certificate_discount: certificateDiscount,
       promo_code: appliedPromoCode,
       promo_discount: promoDiscount,
+      ...shippingOrderFields,
       items: orderItemsPayload,
     });
     console.log("[POST /api/orders] Order saved to database successfully");

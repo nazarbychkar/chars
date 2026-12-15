@@ -176,10 +176,25 @@ export async function PUT(
       subcategory_id: subcategoryId,
       sizes: Array.isArray(body.sizes)
         ? body.sizes.map(
-            (s: string | { size: string; stock?: number }) =>
+            (
+              s:
+                | string
+                | {
+                    size: string;
+                    stock?: number;
+                    weight_grams?: number | null;
+                  }
+            ) =>
               typeof s === "string"
-                ? { size: s, stock: 0 }
-                : { size: s.size, stock: Number(s.stock ?? 0) }
+                ? { size: s, stock: 0, weight_grams: null }
+                : {
+                    size: s.size,
+                    stock: Number(s.stock ?? 0),
+                    weight_grams:
+                      s.weight_grams == null || s.weight_grams === ""
+                        ? null
+                        : Math.max(0, Math.round(Number(s.weight_grams)) || 0),
+                  }
           )
         : [],
       fabric_composition: fabricComposition || undefined,

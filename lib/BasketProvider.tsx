@@ -32,6 +32,8 @@ interface BasketItem {
   color?: string;
   discount_percentage?: number | null;
   stock?: number; // Available stock for this size
+  /** Weight of one unit in this size, grams */
+  weight_grams?: number | null;
 }
 
 export type BasketCurrency = SiteCurrency;
